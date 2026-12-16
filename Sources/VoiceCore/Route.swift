@@ -207,9 +207,14 @@ public enum Router {
       quotedInput(original) == nil,
       [
         "不对", "说错了", "点错了", "算了", "先别", "不要点", "别点", "先不要", "还是不要", "别操作", "取消操作", "停一下", "不要了",
+        "别再", "不要再", "别继续", "别动", "我说错", "先停", "先等", "停止操作", "取消点击", "撤销指令", "等一下", "算啦", "不点了",
+        "不需要了", "我改主意了",
         "never mind", "actuallydon't", "waitdon't", "nevermind",
       ]
       .contains(where: { s.contains($0) })
+        || ["取消", "停下", "暂停", "停止", "不要"].contains(where: {
+          s.hasSuffix($0) && query(original)?.label != $0
+        })
     {
       return .stop
     }

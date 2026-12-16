@@ -15,7 +15,12 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         pass
     def do_POST(self):
         data=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        request=json.loads(data["messages"][1]["content"])["request"]
+        body=json.loads(data["messages"][1]["content"])
+        request=body.get("request","branches")
+        if request=="branches":
+            assert len(body["groups"])==2
+            assert "request" not in body and "variants" not in body
+            assert data["max_tokens"]==16
         assert self.path=="/v1/chat/completions"
         assert self.headers["Authorization"]=="Bearer dummy-only"
         assert data["model"]=="test"
@@ -34,7 +39,12 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         chunks=[b': ping\n\n',b'data: {"choices":[{"delta":{"reasoning_content":"C 1"}}]}\n\n',
                 b'data: {"choices":[{"delta":{"content":"C 1"}}]}\n\n']
-        if request=="unexpected":
+        if request=="branches":
+            chunks=[b'data: {"choices":[{"delta":{"content":"1"}}]}\n\n',
+                    b'data: {"choices":[{"delta":{"content":"2 "}}]}\n\n',
+                    b'data: {"choices":[{"delta":{"content":"1"}}]}\n\n',
+                    b'data: [DONE]\n\n']
+        elif request=="unexpected":
             chunks=[b'data: {"choices":[{"delta":{"content":"S 600\\n"}}]}\n\n']
         elif request!="truncated":
             chunks.append(b'data: {"choices":[{"delta":{"content":"2\\nC 7"}}]}\n\n')
@@ -49,5 +59,5 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),Endpoint) as server:
     env=dict(os.environ,EMV_FIXTURE_PORT=str(server.server_port))
     subprocess.run([binary],env=env,check=True,timeout=15)
     server.shutdown()
-assert observed==["normal","retry","retry","truncated","redirect","unexpected"],observed
+assert observed==["normal","retry","retry","truncated","redirect","unexpected","branches"],observed
 print("PASS network: streaming, 422 compatibility, truncated response and redirect")

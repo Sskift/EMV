@@ -83,6 +83,32 @@ struct Measurements {
   private var refreshed: Scene?
   private var hypothesis: String?
   private var initial: Scene?
+  private var practice: Process?
+  func openTaskList() {
+    stop(silent: true)
+    if let child = practice, child.isRunning,
+      let running = NSRunningApplication(processIdentifier: child.processIdentifier)
+    {
+      running.activate(options: .activateAllWindows)
+      return
+    }
+    guard let binary = Bundle.main.executableURL else { return }
+    let child = Process()
+    child.executableURL = binary
+    child.arguments = ["--task-window"]
+    do {
+      try child.run()
+      practice = child
+    } catch { fail(Problem("无法打开练习任务清单")) }
+  }
+  /// Only this process's own running, disposable child, never an app identified
+  /// by title, icon, bundle name, URL alone or a PID entered by the user.
+  private func isPracticeButton(_ target: Target?, in scene: Scene) -> Bool {
+    guard let child = practice, child.isRunning, scene.pid == child.processIdentifier,
+      let target, target.role == "AXButton"
+    else { return false }
+    return ButtonLab.names.contains(target.name) || target.name == ButtonLab.detailTitle
+  }
   private var numbered: Scene?
   private var labelClock: Double = 0
   private var end: Double?
@@ -558,6 +584,8 @@ struct Measurements {
         if local == nil && !forcePlanner { local = try Router.route(text, in: scene.targets) }
         if local == nil && !forcePlanner { local = appRequest(text) }
         if local != nil { pending?.discard() }
+        let pair = local == nil && !lab ? NavigationPair.parse(text) : nil
+        let request = pair?.first ?? text
         var history = [String]()
         var previous: String?
         for index in 0..<5 {
@@ -584,7 +612,7 @@ struct Measurements {
             message = "DeepSeek 正在定位控件"
             overlay.say("推理", message, hold: true)
             if index == 0, let pending {
-              let result = try await pending.resolve(text, in: scene, planner: planner)
+              let result = try await pending.resolve(request, in: scene, planner: planner)
               try Task.checkCancellation()
               guard command == id else { return }
               step = result.step
@@ -593,7 +621,7 @@ struct Measurements {
               metric.draftCount = pending.work.launches
             } else {
               step = try await Network.plan(
-                planner, text: text, app: scene.app, targets: scene.targets, history: history)
+                planner, text: request, app: scene.app, targets: scene.targets, history: history)
             }
             try Task.checkCancellation()
             guard command == id else { return }
@@ -606,13 +634,29 @@ struct Measurements {
             overlay.say("EMV", message)
             return
           }
+          if let pair { try pair.validateFirst(step, in: scene.targets) }
           let label = action.title(scene.targets)
           guard previous != label else { throw Problem("模型重复上一步，已暂停") }
           previous = label
           try await perform(action, scene: scene, lab: lab, drive: drive, remote: remote, id: id)
           guard command == id, !Task.isCancelled else { return }
           if index == 0, remote, metric.dispatched != nil, spec, lab || shareLabels {
-            pending?.completed(text, in: scene, step: step)
+            pending?.completed(request, in: scene, step: step)
+          }
+          if let pair {
+            guard drive, canDrive, shareLabels else { return }
+            let (next, followup) = try await Followup.prepare(pair, after: scene)
+            try Task.checkCancellation()
+            guard command == id, canDrive, shareLabels else { return }
+            let firstTarget = scene.targets.first(where: { $0.id == action.id })
+            try await perform(
+              followup, scene: next, lab: false, drive: true, remote: true, id: id,
+              previousTarget: firstTarget)
+            if command == id {
+              message = label + " → " + followup.title(next.targets)
+              overlay.say("完成", message + latencyNote)
+            }
+            return
           }
           history.append(label)
           guard step.more, drive || lab else { return }
@@ -660,8 +704,13 @@ struct Measurements {
     }
     return nil
   }
+  private var latencyNote: String {
+    guard let total = metric.total, metric.useAcousticTail else { return "" }
+    return "  ·  首步 " + String(format: "%.0f ms", total)
+  }
   private func perform(
-    _ action: Action, scene: Scene, lab: Bool, drive: Bool, remote: Bool, id: UUID
+    _ action: Action, scene: Scene, lab: Bool, drive: Bool, remote: Bool, id: UUID,
+    previousTarget: Target? = nil
   ) async throws {
     try Task.checkCancellation()
     let label = action.title(scene.targets)
@@ -683,13 +732,16 @@ struct Measurements {
     let clicking: Bool
     if case .click = action { clicking = true } else { clicking = false }
     func draw() {
+      if let previousTarget { overlay.trail(at: previousTarget.center) }
       if metric.pointer == nil { metric.pointer = Latency.now() - metric.origin }
       overlay.move(to: position, click: clicking) { [weak self] in
         guard let self, self.command == id, self.metric.draw == nil else { return }
         self.metric.draw = Latency.now() - self.metric.origin
       }
     }
-    let canNavigate = quickNavigation && shareLabels && Router.navigation(target)
+    let canNavigate =
+      shareLabels
+      && ((quickNavigation && Router.navigation(target)) || isPracticeButton(target, in: scene))
     let needsClick = clicking && ((remote && !canNavigate) || Router.requiresApproval(label))
     let needsText =
       remote
@@ -757,6 +809,7 @@ struct Measurements {
     if let overlap = metric.overlap {
       switch overlap {
       case .phrases: route += " · 预测命中"
+      case .branches: route += " · 分支命中"
       case .alternatives, .quantity: route += " · 候选命中"
       case .exact: route += " · 临时稿命中"
       case .final: if metric.draftCount > 0 { route += " · 按终稿重算" }
@@ -764,7 +817,7 @@ struct Measurements {
     }
     metric.path = route
     message = label
-    overlay.say(lab ? "练习" : drive ? "EMV" : "预览", label)
+    overlay.say(lab ? "练习" : drive ? "EMV" : "预览", label + latencyNote)
   }
   func confirm(_ text: String) async -> Bool {
     await withCheckedContinuation { continuation in

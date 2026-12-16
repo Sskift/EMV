@@ -45,11 +45,29 @@ public enum Network {
     history: [String] = [], alternatives: [String] = [], allowRetry: Bool = true,
     onToken: @escaping () -> Void = {}
   ) async throws -> Step {
+    let command = try await firstCommand(
+      config, text: text, app: app, targets: targets, history: history, alternatives: alternatives,
+      groups: [], allowRetry: allowRetry, onToken: onToken)
+    let step = try PlannerWire.decode(
+      command, targets: Array(targets.prefix(100)), userText: text)
+    if PlannerWire.useSelection(text: text, targets: targets, history: history) {
+      guard !step.more else { throw Problem("单步选择不能继续执行") }
+      switch step.action {
+      case .click, .point, .none: break
+      default: throw Problem("单步选择仅允许点击或指向目标")
+      }
+    }
+    return step
+  }
+  private static func firstCommand(
+    _ config: PlannerConfig, text: String, app: String, targets: [Target], history: [String],
+    alternatives: [String], groups: [[String]], allowRetry: Bool, onToken: @escaping () -> Void
+  ) async throws -> String {
     for off in allowRetry ? [true, false] : [true] {
       try Task.checkCancellation()
       let req = try PlannerWire.request(
         config, text: text, app: app, targets: targets, history: history, thinkingOff: off,
-        alternatives: alternatives)
+        alternatives: alternatives, groups: groups)
       let (bytes, response) = try await session.bytes(for: req)
       defer { bytes.task.cancel() }
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -65,16 +83,7 @@ public enum Network {
           first = false
         }
         if let command {
-          let step = try PlannerWire.decode(
-            command, targets: Array(targets.prefix(100)), userText: text)
-          if PlannerWire.useSelection(text: text, targets: targets, history: history) {
-            guard !step.more else { throw Problem("单步选择不能继续执行") }
-            switch step.action {
-            case .click, .point, .none: break
-            default: throw Problem("单步选择仅允许点击或指向目标")
-            }
-          }
-          return step
+          return command
         }
       }
       // An EOF can be a severed connection halfway through a target number.
@@ -89,6 +98,15 @@ public enum Network {
   ) async throws -> PlanTimes {
     let start = Latency.now()
     var first: Double?
+    if proposal.source == .branches {
+      guard !proposal.groups.isEmpty, proposal.alternatives.isEmpty else { throw Problem("无候选组") }
+      let command = try await firstCommand(
+        config, text: proposal.text, app: app, targets: targets, history: [], alternatives: [],
+        groups: proposal.groups, allowRetry: false
+      ) { first = Latency.now() }
+      let choices = try Branches.decode(command, count: proposal.groups.count, targets: targets)
+      return PlanTimes(Step(nil), start: start, first: first, end: Latency.now(), choices: choices)
+    }
     let step = try await plan(
       config, text: proposal.text, app: app, targets: targets, alternatives: proposal.alternatives,
       allowRetry: allowRetry && proposal.source == .final

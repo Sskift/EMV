@@ -217,6 +217,8 @@ struct Dashboard: View {
           Image(systemName: "quote.opening")
           Text(c.transcript.isEmpty ? "语音和文字指令会显示在这里" : c.transcript).lineLimit(1)
           Spacer()
+          Button("任务清单") { c.openTaskList() }.buttonStyle(.plain).foregroundStyle(accent)
+            .disabled(c.busy).help("仅 EMV 启动的任务清单按钮在桌面控制开启后可直接执行")
           Button("指针自检") { c.demonstrate() }.buttonStyle(.plain).foregroundStyle(accent)
             .disabled(!c.trusted || c.busy)
             .help("在独立测试窗口点击三个按钮，不用麦克风、不调用模型")

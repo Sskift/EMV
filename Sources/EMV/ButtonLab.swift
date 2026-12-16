@@ -20,6 +20,10 @@ import VoiceCore
     ("准备演示文稿", "周五", true, true),
   ]
   private var filters = [NSButton]()
+  static let detailTitle = "查看详情"
+  private lazy var details = NSButton(title: Self.detailTitle, target: self, action: #selector(hit))
+  private var selected = 0
+  private var visible = [(String, String, Bool, Bool)]()
   private var value = 0
   private var serial = 0
   private var interactive = false
@@ -42,11 +46,12 @@ import VoiceCore
     window.appearance = NSAppearance(named: .darkAqua)
     window.backgroundColor = NSColor(srgbRed: 0.05, green: 0.1, blue: 0.12, alpha: 1)
     let note = NSTextField(
-      labelWithString: interactive ? "任务清单   /   试试「点击今天」" : "任务清单   /   合成回放 · 没有开启麦克风")
+      labelWithString: interactive
+        ? "练习清单   /   开启桌面控制后直接执行 · 试试「点击今天」" : "任务清单   /   合成回放 · 没有开启麦克风")
     note.frame = NSRect(x: 26, y: 374, width: 566, height: 34)
     note.font = .systemFont(ofSize: 19, weight: .semibold)
     note.textColor = .systemMint
-    heading.frame = NSRect(x: 26, y: 274, width: 540, height: 23)
+    heading.frame = NSRect(x: 26, y: 274, width: 414, height: 23)
     heading.font = .systemFont(ofSize: 15, weight: .semibold)
     list.frame = NSRect(x: 26, y: 113, width: 568, height: 148)
     list.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
@@ -71,6 +76,12 @@ import VoiceCore
       }
       window.contentView?.addSubview(b)
     }
+    if interactive || ProcessInfo.processInfo.environment["EMV_TEST_TWO_STEP"] == "1" {
+      details.frame = NSRect(x: 468, y: 265, width: 132, height: 36)
+      details.bezelStyle = .rounded
+      details.isEnabled = false
+      window.contentView?.addSubview(details)
+    }
     filter(0)
     window.center()
     window.makeKeyAndOrderFront(nil)
@@ -87,6 +98,8 @@ import VoiceCore
       default: return true
       }
     }
+    selected = index
+    visible = rows
     heading.stringValue = Self.filterNames[index] + "  ·  " + String(rows.count) + " 项"
     list.stringValue = rows.map { item in
       (item.3 ? "✓  " : "○  ") + item.0 + "      " + item.1 + (item.2 ? "     ★" : "")
@@ -95,8 +108,24 @@ import VoiceCore
   @objc private func hit(_ b: NSButton) {
     let received = Latency.now()
     serial += 1
-    if b.tag >= 3 {
+    if b === details {
+      guard details.isEnabled, let item = visible.first else { return }
+      let name = Self.filterNames[selected]
+      heading.stringValue = name + "  ·  首项详情"
+      list.stringValue = [
+        item.0, "到期日    " + item.1,
+        (item.2 ? "★ 已加星标" : "☆ 无星标") + "     " + (item.3 ? "已完成" : "未完成"),
+      ].joined(separator: "\n\n")
+      details.isEnabled = false
+      window.displayIfNeeded()
+      if !interactive {
+        print(serial, b.title, received, Latency.now(), name)
+        fflush(stdout)
+      }
+      return
+    } else if b.tag >= 3 {
       filter(b.tag - 3)
+      if details.superview != nil { details.isEnabled = !visible.isEmpty }
     } else {
       value = b.tag == 0 ? value + 1 : b.tag == 1 ? max(0, value - 1) : 0
       count.stringValue = String(value)

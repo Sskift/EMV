@@ -95,10 +95,18 @@ if let port = ProcessInfo.processInfo.environment["EMV_FIXTURE_PORT"], let n = I
       fatalError("should have refused invalid response")
     } catch { passed += 1 }
   }
+  let proposal = Proposal(text: "列出", groups: [["列出今天的安排"], ["列出昨天的安排"]], source: .branches)
+  let branches = try await Network.timedPlan(
+    config, proposal: proposal, app: "Fixture", targets: fixture, allowRetry: false)
+  equal(branches.step, Step(nil))
+  equal(branches.choices, [Step(.click(12)), Step(.click(1))])
+  yes(branches.first != nil)
+  yes(branches.end >= branches.first!)
 }
 equal(try PlannerWire.decode("T", targets: [], userText: "在搜索框输入“EMV”"), Step(.type("EMV")))
 expectError(try PlannerWire.decode("T", targets: [], userText: "点击增加"))
 expectError(try PlannerWire.decode("T", targets: [], userText: "输入“foo\nbar”"))
 expectError(try PlannerWire.decode("T", targets: [], userText: "输入“1”和“2”"))
 try await checkOverlap()
+try await checkBranches()
 print("PASS \(passed) assertions")

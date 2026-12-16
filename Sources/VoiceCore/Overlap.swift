@@ -6,7 +6,7 @@ public enum OverlapMode: String, CaseIterable, Sendable {
 }
 
 public enum ProposalSource: String, Sendable {
-  case final, exact, phrases, alternatives, quantity
+  case final, exact, phrases, alternatives, quantity, branches
 }
 
 /// Equality for replaying an in-flight request is much stricter than the
@@ -96,6 +96,9 @@ public enum Endings {
       )
       var suffixes = ["的", "的任务", "的事", "的事项", "的项目", "的内容"]
       if temporal { suffixes += ["要做的事", "要做的事情", "的日程", "的安排"] }
+      if ["全部", "所有"].contains(where: { s.hasSuffix($0) }) {
+        suffixes += ["任务", "项目", "事项", "内容"]
+      }
       return suffixes.map { s + $0 }
     }
     if s.hasSuffix("的"), contextual { return ["任务", "事", "事项", "项目", "内容"].map { s + $0 } }
@@ -116,18 +119,32 @@ public struct Proposal: Equatable, Sendable {
   public let text: String
   public let alternatives: [String]
   public let source: ProposalSource
-  public init(text: String, alternatives: [String] = [], source: ProposalSource) {
+  public let groups: [[String]]
+  public init(
+    text: String, alternatives: [String] = [], groups: [[String]] = [], source: ProposalSource
+  ) {
+    self.groups = groups
     self.text = text
     self.alternatives = alternatives
     self.source = source
   }
   public func accepts(_ final: String) -> Bool {
     let key = Spoken.key(final)
+    if source == .branches { return groups.contains(where: { $0.contains(key) }) }
     return key == Spoken.key(text) || alternatives.contains(key)
   }
   func compatible(_ prefix: String) -> Bool {
-    let key = Spoken.key(prefix)
-    return Spoken.key(text).hasPrefix(key) || alternatives.contains(where: { $0.hasPrefix(key) })
+    // ASR can insert and later retract a comma. This only decides whether
+    // to keep computing a draft. It NEVER relaxes accepts(final).
+    func interim(_ v: String) -> String {
+      Spoken.key(v).filter { !"，,".contains($0) }
+    }
+    let key = interim(prefix)
+    if source == .branches {
+      return groups.contains(where: { $0.contains(where: { interim($0).hasPrefix(key) }) })
+    }
+    return interim(text).hasPrefix(key)
+      || alternatives.contains(where: { interim($0).hasPrefix(key) })
   }
 }
 
@@ -136,7 +153,9 @@ public struct PlanTimes: Sendable {
   public let start: Double
   public let first: Double?
   public let end: Double
-  public init(_ step: Step, start: Double, first: Double?, end: Double) {
+  public let choices: [Step]
+  public init(_ step: Step, start: Double, first: Double?, end: Double, choices: [Step] = []) {
+    self.choices = choices
     self.step = step
     self.start = start
     self.first = first
@@ -192,6 +211,8 @@ public struct PlanTimes: Sendable {
       PlannerWire.useSelection(text: predicted, targets: targets, history: [])
     {
       p = Proposal(text: predicted, source: .phrases)
+    } else if mode == .predict, let groups = Self.forecast(s, targets: targets) {
+      p = Proposal(text: s, groups: groups, source: .branches)
     } else if mode == .predict, let next = Endings.quantity(s), Spoken.eligible(next) {
       p = Proposal(text: next, source: .quantity)
     } else {
@@ -213,8 +234,18 @@ public struct PlanTimes: Sendable {
         return try await operation(p)
       })
   }
+  private static func forecast(_ s: String, targets: [Target]) -> [[String]]? {
+    let groups = Branches.forecast(s, targets: targets)
+    return groups.isEmpty ? nil : groups
+  }
   private static func incomplete(_ s: String) -> Bool {
-    [
+    if s.contains("把"),
+      ["数", "数字", "数值", "计数器", "数量", "音量", "大小", "字号", "字体", "亮度", "列表", "这个", "位置"].contains(
+        where: { s.hasSuffix($0) })
+    {
+      return true
+    }
+    return [
       "帮我", "请帮我", "我想", "我想看", "我想看一下", "我想看到", "帮我看看", "给我看看", "看一下",
       "列出", "帮我找出", "显示", "请帮我把", "帮我切换到", "请帮我切换到", "我需要",
     ].contains(s)
@@ -234,9 +265,17 @@ public struct PlanTimes: Sendable {
     }
     if let d = draft, sameContext, Spoken.eligible(final), d.proposal.accepts(final) {
       do {
-        let ready = try await wait(d.job)
+        var ready = try await wait(d.job)
         try Task.checkCancellation()
         guard draft != nil else { throw CancellationError() }
+        if d.proposal.source == .branches {
+          let lines = d.proposal.groups
+          guard let i = lines.firstIndex(where: { $0.contains(Spoken.key(final)) }),
+            ready.choices.count == lines.count, case .click = ready.choices[i].action
+          else { throw Problem("终稿没有对应的候选动作") }
+          ready = PlanTimes(
+            ready.choices[i], start: ready.start, first: ready.first, end: ready.end)
+        }
         guard !ready.step.more, let id = ready.step.action?.id, id > 0 else {
           throw Problem("提前结果不可用")
         }

@@ -41,7 +41,7 @@ import VoiceCore
     case "--doctor":
       let asr = (try? Vault.get(Vault.asr)) ?? ""
       print(
-        "speech=\(!asr.isEmpty) planner=\((try? config()) != nil) accessibility=\(AXIsProcessTrusted()) microphone=\(AVCaptureDevice.authorizationStatus(for:.audio) == .authorized)"
+        "speech=\(!asr.isEmpty) planner=\((try? config()) != nil) accessibility=\(AXIsProcessTrusted()) microphone=\(AVCaptureDevice.authorizationStatus(for:.audio) == .authorized) micStatus=\(AVCaptureDevice.authorizationStatus(for:.audio).rawValue)"
       )
     case "--fixture-child":
       let child = Fixture()

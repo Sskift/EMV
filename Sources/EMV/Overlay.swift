@@ -82,6 +82,29 @@ private final class BadgeView: NSView {
   private let cursor = FloatingPanel(size: CGSize(width: 96, height: 96))
   private let pointer = CursorView(frame: CGRect(x: 0, y: 0, width: 96, height: 96))
   private var labels: [FloatingPanel] = []
+  private var previous: FloatingPanel?
+  private var trailExpiry: Task<Void, Never>?
+  /// A rapid second dispatch can overtake the cursor's first animation.
+  /// Mark the first destination without holding the executor for animation.
+  func trail(at point: CGPoint) {
+    trailExpiry?.cancel()
+    previous?.orderOut(nil)
+    let panel = FloatingPanel(size: CGSize(width: 60, height: 36))
+    let view = BadgeView(frame: CGRect(x: 0, y: 0, width: 60, height: 36))
+    view.badges = [(CGPoint(x: 20, y: 8), "1")]
+    panel.contentView = view
+    let p = point.flipped
+    panel.setFrameOrigin(CGPoint(x: p.x - 30, y: p.y - 18))
+    panel.orderFrontRegardless()
+    previous = panel
+    trailExpiry = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(900))
+      if !Task.isCancelled {
+        self?.previous?.orderOut(nil)
+        self?.previous = nil
+      }
+    }
+  }
   private let caption = FloatingPanel(size: CGSize(width: 396, height: 54))
   private let line = NSTextField(labelWithString: "")
   private let mark = NSTextField(labelWithString: "")
@@ -203,6 +226,9 @@ private final class BadgeView: NSView {
     }
   }
   func clear() {
+    trailExpiry?.cancel()
+    previous?.orderOut(nil)
+    previous = nil
     flight?.cancel()
     expiry?.cancel()
     cursor.orderOut(nil)

@@ -72,7 +72,8 @@ extension Scene {
     work.discard()
     surface = nil
   }
-  func offer(_ text: String, in scene: Scene, planner: PlannerConfig) {
+  func offer(_ raw: String, in scene: Scene, planner: PlannerConfig) {
+    let text = (work.mode == .predict ? NavigationPair.leading(raw) : nil) ?? raw
     guard work.mode != .serial, !Desktop.privateName(text), Spoken.eligible(text),
       !scene.targets.isEmpty
     else {
@@ -100,5 +101,27 @@ extension Scene {
   }
   func completed(_ final: String, in scene: Scene, step: Step) {
     if work.mode == .predict { memory.remember(final, in: scene, step: step) }
+  }
+}
+
+/// A successful first call does not authorize a stale second action. Re-read
+/// the same window immediately, only backing off when a target is still absent.
+enum Followup {
+  static func prepare(_ pair: NavigationPair, after previous: Scene) async throws -> (Scene, Action)
+  {
+    for ms in [0, 12, 32, 80, 140] {
+      try Task.checkCancellation()
+      if ms > 0 { try await Task.sleep(for: .milliseconds(ms)) }
+      try previous.checked()
+      let next = Desktop.scan(previous)
+      try Task.checkCancellation()
+      guard let old = previous.window, let now = next.window, CFEqual(old, now)
+      else { throw Problem("窗口已切换，已停止后续动作") }
+      if let action = try pair.next(in: next.targets) {
+        try next.checked()
+        return (next, action)
+      }
+    }
+    throw Problem("首步完成，后续控件未出现")
   }
 }

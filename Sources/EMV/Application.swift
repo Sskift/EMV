@@ -65,14 +65,7 @@ import VoiceCore
     controller.showSettings = true
     show()
   }
-  @objc func taskList() {
-    controller.stop(silent: true)
-    guard let binary = Bundle.main.executableURL else { return }
-    let demo = Process()
-    demo.executableURL = binary
-    demo.arguments = ["--task-window"]
-    do { try demo.run() } catch { controller.fail(Problem("无法打开练习任务清单")) }
-  }
+  @objc func taskList() { controller.openTaskList() }
   @objc func stop() { controller.stop() }
   @objc func bar() { controller.commandBar.present() }
   @objc func numbers() { controller.numbers() }

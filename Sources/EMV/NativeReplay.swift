@@ -1,7 +1,7 @@
 import AppKit
 import VoiceCore
 
-/// One-step experiment. This is deliberately NOT a CLI for operating arbitrary
+/// One- and two-step experiments. This is deliberately NOT a CLI for operating arbitrary
 /// applications. There is no PID, label, URL or other desktop input argument.
 /// All discovery and dispatch are pinned to the child spawned by this instance.
 @MainActor final class NativeReplay {
@@ -9,6 +9,9 @@ import VoiceCore
   private let pipe = Pipe()
   private let overlay = Overlay()
   private var serial = 0
+  private let twoStep = ProcessInfo.processInfo.environment["EMV_TEST_TWO_STEP"] == "1"
+  private let diagnostics = ProcessInfo.processInfo.environment["EMV_TEST_DIAGNOSTICS"] == "1"
+  private var applied: (time: Double, filter: String)?
   private let mode =
     OverlapMode(rawValue: ProcessInfo.processInfo.environment["EMV_TEST_STRATEGY"] ?? "") ?? .serial
   private let phrases = PhraseMemory()
@@ -78,9 +81,16 @@ import VoiceCore
       return String(decoding: bytes.prefix(n), as: UTF8.self)
     }.value
     let fields = text.split(whereSeparator: { $0.isWhitespace })
-    guard fields.count == 3, Int(fields[0]) == serial + 1, fields[1] == name,
+    let detail = name == ButtonLab.detailTitle
+    guard fields.count == (detail ? 5 : 3), Int(fields[0]) == serial + 1, fields[1] == name,
       let time = Double(fields[2])
     else { throw Problem("回执与请求不符") }
+    if detail {
+      guard let end = Double(fields[3]), end >= time,
+        ButtonLab.filterNames.contains(String(fields[4]))
+      else { throw Problem("详情状态回执无效") }
+      applied = (end, String(fields[4]))
+    }
     serial += 1
     return time
   }
@@ -96,12 +106,55 @@ import VoiceCore
     var dispatch: Task<Void, Error>?
     var record: [String: Any] = [:]
   }
-  private func send(text: String, scene: Scene, planner: PlannerConfig?, clock: Clock) async throws
-  {
+  private func followup(
+    _ pair: NavigationPair, first: Target, scene: Scene, sent: Double, clock: Clock
+  ) async throws {
+    applied = nil
+    let (next, action) = try await Followup.prepare(pair, after: scene)
+    guard case .click(let id) = action, let target = next.targets.first(where: { $0.id == id }),
+      target.name == ButtonLab.detailTitle, target.role == "AXButton",
+      next.pid == child.processIdentifier
+    else { throw Problem("第二步只能查看测试清单详情") }
+    _ = try checkedBase()
+    let delivery = try await Desktop.dispatch(action, next, point: target.center) {
+      overlay.trail(at: first.center)
+      overlay.move(to: target.center, click: true)
+    }
+    guard let second = delivery.sent, delivery.route == "AXPress", second >= sent else {
+      throw Problem("未观察到详情按钮动作")
+    }
+    let received = try await receipt(target.name)
+    guard received >= second, let applied, applied.filter == first.name else {
+      throw Problem("详情与实际筛选不符")
+    }
+    clock.record["second_action"] = "点击 " + target.name
+    clock.record["first_to_second_ms"] = second - sent
+    clock.record["second_ack_ms"] = received - second
+    clock.record["rescan_ms"] = next.cost
+    clock.record["first_to_applied_ms"] = applied.time - sent
+    clock.record["verified_filter"] = applied.filter
+  }
+  private func send(
+    text: String, scene: Scene, planner: PlannerConfig?, clock: Clock, dry: Bool = false
+  ) async throws {
     _ = try checkedBase()
     let action: Action?
     var selected: Step?
-    if let direct = try Router.route(text, in: scene.targets) {
+    let pair = twoStep ? NavigationPair.parse(text) : nil
+    let request = pair?.first ?? text
+    if twoStep && (pair?.label != Router.token(ButtonLab.detailTitle) || pair?.click != true) {
+      guard diagnostics else { throw Problem("未识别到完整的双步测试指令") }
+      clock.plan?.discard()
+      clock.record["method"] = "local"
+      clock.record["drafts"] = clock.plan?.work.launches ?? 0
+      clock.record["route"] = "rejected"
+      clock.record["action"] = "未识别双步"
+      return
+    }
+    if dry && pair != nil {
+      action = try Router.route("点击今天", in: scene.targets)
+      clock.record["method"] = "dry"
+    } else if let direct = try Router.route(text, in: scene.targets) {
       clock.plan?.discard()
       action = direct
       clock.record["method"] = "local"
@@ -111,7 +164,19 @@ import VoiceCore
       _ = try checkedBase()
       let plan = clock.plan ?? PlanningTurn(.serial, memory: phrases, allowRetry: false)
       let t = Latency.now()
-      let result = try await plan.resolve(text, in: scene, planner: planner)
+      let result: PlanTimes
+      do { result = try await plan.resolve(request, in: scene, planner: planner) } catch let e
+        as Problem where diagnostics && e.errorDescription == "模型未找到确定的操作"
+      {
+        _ = try checkedBase()
+        clock.record["route"] = "rejected"
+        clock.record["method"] = "deepseek"
+        clock.record["source"] = plan.work.source.rawValue
+        clock.record["drafts"] = plan.work.launches
+        clock.record["action"] = "未找到唯一目标"
+        clock.record["plan_wait_ms"] = Latency.now() - t
+        return
+      }
       clock.record["plan_wait_ms"] = Latency.now() - t
       if let first = result.first { clock.record["model_first_ms"] = first - result.start }
       clock.record["plan_ms"] = result.end - result.start
@@ -139,7 +204,16 @@ import VoiceCore
     }
     guard case .click(let id) = action, let t = scene.targets.first(where: { $0.id == id }),
       ButtonLab.names.contains(t.name), t.role == "AXButton", scene.pid == child.processIdentifier
-    else { throw Problem("只接受专用子窗口的固定按钮") }
+    else {
+      guard diagnostics else { throw Problem("只接受专用子窗口的固定按钮") }
+      clock.record["route"] = "rejected"
+      clock.record["action"] = "未执行"
+      return
+    }
+    if let pair {
+      try pair.validateFirst(selected ?? Step(.click(id)), in: scene.targets)
+      guard ButtonLab.filterNames.contains(t.name) else { throw Problem("首步只能筛选测试任务") }
+    }
     _ = try checkedBase()
     let delivery = try await Desktop.dispatch(.click(id), scene, point: t.center) {
       overlay.move(to: t.center, click: true) { clock.draw = Latency.now() }
@@ -154,7 +228,8 @@ import VoiceCore
     clock.record["final_to_send_ms"] = sent - end
     clock.record["send_to_receive_ms"] = received - sent
     clock.record["route"] = delivery.route
-    if let selected { clock.plan?.completed(text, in: scene, step: selected) }
+    if let pair { try await followup(pair, first: t, scene: scene, sent: sent, clock: clock) }
+    if let selected { clock.plan?.completed(request, in: scene, step: selected) }
   }
   /// Local verification on the same path, with no Keychain or network access.
   static func dry(onResult: ((String, Double, Double, Double) -> Void)? = nil) async throws {
@@ -162,6 +237,15 @@ import VoiceCore
     defer { host.close() }
     try await host.launch()
     try await Task.sleep(for: .milliseconds(350))
+    if host.twoStep {
+      let scene = try await host.observe().value
+      let c = Clock()
+      c.final = Latency.now()
+      try await host.send(
+        text: "先列出今天的任务，然后点击查看详情", scene: scene, planner: nil, clock: c, dry: true)
+      print(try SpeechWire.encode(c.record))
+      return
+    }
     for name in ButtonLab.counterNames {
       let scene = try await host.observe().value
       let c = Clock()
@@ -230,7 +314,7 @@ import VoiceCore
     if let offset = c.record["model_start_from_final_ms"] as? Double {
       c.record["model_start_from_tail_ms"] = final - tail + offset
     }
-    if c.record["route"] as? String != "veto" {
+    if c.record["route"] as? String == "AXPress" {
       guard let f = c.record["final_to_send_ms"] as? Double,
         let total = c.record["send_to_receive_ms"] as? Double
       else { throw Problem("未收到完整转写与按钮回执") }
@@ -239,10 +323,17 @@ import VoiceCore
       c.record["tail_to_receive_ms"] = sent - tail + total
       c.record["start_to_send_ms"] = sent - start
       if let voiceEnd = acoustic.end { c.record["voiced_to_send_ms"] = sent - start - voiceEnd }
+      if let applied = c.record["first_to_applied_ms"] as? Double {
+        c.record["tail_to_applied_ms"] = sent - tail + applied
+        c.record["start_to_applied_ms"] = sent - start + applied
+        if let voiceEnd = acoustic.end {
+          c.record["voiced_to_applied_ms"] = sent - start - voiceEnd + applied
+        }
+      }
     }
     if let t = c.ready { c.record["ready_ms"] = t - start }
     if let t = c.partial { c.record["first_partial_ms"] = t - start }
-    if c.draw == nil, c.record["route"] as? String != "veto" {
+    if c.draw == nil, c.record["route"] as? String == "AXPress" {
       try await Task.sleep(for: .milliseconds(100))
     }
     if let t = c.draw { c.record["tail_to_draw_ms"] = t - tail }
