@@ -20,6 +20,11 @@ import VoiceCore
     var ticket: CorrectionFence.Ticket?
     for i in stride(from: 0, to: data.count, by: frame * 32) {
       let stop = min(i + frame * 32, data.count)
+      if CommandLine.arguments.contains("--capture") {
+        data[i..<stop].withUnsafeBytes {
+          gate.observeCaptured($0.bindMemory(to: Int16.self))
+        }
+      }
       gate.observe(data[i..<stop])
       let time = Double(stop) / 32
       if time < proposed { continue }

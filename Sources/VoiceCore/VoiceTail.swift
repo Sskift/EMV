@@ -17,12 +17,14 @@ public struct VoiceTail {
         energy += value * value
       }
       let rms = (energy / Double(stop - offset)).squareRoot()
-      let audible = rms > max(165, noise * 2.7)
-      if audible {
-        end = blockEnd - Double(pcm.count - stop) / 16
-      } else {
-        noise = noise * 0.95 + min(850, rms) * 0.05
-      }
+      observeFrame(rms, blockEnd: blockEnd - Double(pcm.count - stop) / 16)
+    }
+  }
+  mutating func observeFrame(_ rms: Double, blockEnd: Double) {
+    if rms > max(165, noise * 2.7) {
+      end = blockEnd
+    } else {
+      noise = noise * 0.95 + min(850, rms) * 0.05
     }
   }
 }

@@ -99,6 +99,39 @@ import VoiceCore
   equal(queued.state(delayedTicket), .resumed)
   fromTap.begin()
   equal(fromTap.state(localTicket), .unavailable)
+  // The energy detector uses complete 10 ms frames even when a 44.1 kHz
+  // device produces an uneven number of samples after rate conversion.
+  for step in [1, 7, 73, 159, 160, 161, 319, 320, 321, 341, 511, 1024, 4800] {
+    for volume: Int16 in [0, 15, 37, 120, 800] {
+      let meter = CorrectionFence()
+      meter.begin()
+      let data =
+        audio(1000, ms: 450) + audio(0, ms: 550) + audio(volume, ms: 20) + audio(0, ms: 120)
+      data.withUnsafeBytes {
+        let frames = $0.bindMemory(to: Int16.self)
+        for i in stride(from: 0, to: frames.count, by: step) {
+          let end = min(i + step, frames.count)
+          meter.observeCaptured(UnsafeBufferPointer(rebasing: frames[i..<end]))
+        }
+      }
+      meter.speechEnded(520)
+      let t = meter.ticket()
+      equal(t?.acousticEnd, 450)
+      equal(meter.state(t), volume >= 37 ? .resumed : .ready)
+    }
+  }
+  // A lone quiet transient cannot pass as a sustained resumption.
+  let brief = CorrectionFence()
+  brief.begin()
+  brief.observe(audio(1200, ms: 620) + audio(0, ms: 250) + audio(86, ms: 10) + audio(0, ms: 420))
+  brief.speechEnded(725)
+  equal(brief.state(brief.ticket()), .ready)
+  let noMain = CorrectionFence()
+  noMain.begin()
+  noMain.observe(audio(0, ms: 600) + audio(110, ms: 80) + audio(0, ms: 700))
+  noMain.speechEnded(900)
+  isNil(noMain.ticket())
+
   let cancel = CorrectionFence()
   cancel.begin()
   cancel.observe(audio(900, ms: 1000))

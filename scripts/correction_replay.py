@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Recheck real synthetic PCM with multiple hypothetical server boundaries. No cloud or AX."""
+
 import argparse
 import csv
-from pathlib import Path
 import subprocess
 import tempfile
+from pathlib import Path
 
+import fence_baseline
 from speech_benchmark import synthesize
 
 root = Path(__file__).resolve().parents[1]
@@ -27,6 +29,7 @@ def check(samples, exe, timings, single_ms):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--samples", type=Path, help="directory with the two original synthetic PCM files")
+    p.add_argument("--previous", action="store_true", help="compile the digest-checked original gate")
     args = p.parse_args()
     results = root / "docs/data/overlap.csv"
     with results.open() as src:
@@ -36,12 +39,34 @@ def main():
     timings = [float(v["start_to_send_ms"]) for v in rows]
     with tempfile.TemporaryDirectory(prefix="emv-check-") as td:
         folder = Path(td)
-        subprocess.run(["swift", "build", "--target", "VoiceCore"], cwd=root, check=True,
-                       stdout=subprocess.DEVNULL)
-        binary = Path(subprocess.check_output(["swift", "build", "--show-bin-path"],cwd=root,text=True).strip())
-        exe = folder / "check"
-        subprocess.run(["swiftc", "-I", binary / "Modules", *sorted((binary / "VoiceCore.build").glob("*.swift.o")),
-                        root / "scripts/verify-continuation.swift", "-o", exe], check=True)
+        if args.previous:
+            fence_baseline.build(folder, ["verify-continuation"])
+            exe = folder / "verify-continuation"
+        else:
+            subprocess.run(
+                ["swift", "build", "--target", "VoiceCore"],
+                cwd=root,
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            binary = Path(
+                subprocess.check_output(
+                    ["swift", "build", "--show-bin-path"], cwd=root, text=True
+                ).strip()
+            )
+            exe = folder / "check"
+            subprocess.run(
+                [
+                    "swiftc",
+                    "-I",
+                    binary / "Modules",
+                    *sorted((binary / "VoiceCore.build").glob("*.swift.o")),
+                    root / "scripts/verify-continuation.swift",
+                    "-o",
+                    exe,
+                ],
+                check=True,
+            )
         if not args.samples:
             synthesize(folder, ["点击增加", "不要点击增加"])
         check(args.samples or folder, exe, timings, 1433)

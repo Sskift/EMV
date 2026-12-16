@@ -50,8 +50,11 @@ def main():
         path = folder / "decision.csv"
         run("trace_lead.py", "--baseline", "--hybrid", "--output", path)
         verify("draft-lead.csv", path.read_bytes(), 418)
-        rows = run("correction_replay.py", "--samples", samples, stdout=subprocess.PIPE).stdout
-        verify("guard-replay.csv", rows, 12)
+        for name, flags in [("guard-replay", ["--previous"]), ("guard-current", [])]:
+            rows = run(
+                "correction_replay.py", "--samples", samples, *flags, stdout=subprocess.PIPE
+            ).stdout
+            verify(name + ".csv", rows, 12)
 
 
 if __name__ == "__main__":
