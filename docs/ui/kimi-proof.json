@@ -1,0 +1,1030 @@
+{
+  "reference_commits": {
+    "yetone/magpie": "be19a35f0b14540c116bbaafa5278122fe064a53",
+    "walidboulanouar/freefall": "df37774d3d7c7da9dc87eb2af8f74bdb2ba6e594"
+  },
+  "provider_type": "Bailian Anthropic-compatible",
+  "credential_source": "Claude Code local provider, no credential material included",
+  "sessions": [
+    {
+      "task": "probe",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 2.1,
+      "turns": 1,
+      "tool_counts": {},
+      "read": [],
+      "requested_writes": [],
+      "tool_errors": 0
+    },
+    {
+      "task": "visual-reference",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 33.5,
+      "turns": 3,
+      "tool_counts": {
+        "Read": 2
+      },
+      "read": [
+        "reference/magpie/font-settings.png",
+        "reference/freefall/freefall-app-popover-light.png"
+      ],
+      "requested_writes": [],
+      "tool_errors": 0
+    },
+    {
+      "task": "test-ui",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 240.1,
+      "turns": 7,
+      "tool_counts": {
+        "Read": 5,
+        "Edit": 1
+      },
+      "read": [
+        "repo/Sources/EMV/Views.swift",
+        "repo/Sources/EMV/Application.swift",
+        "repo/Sources/EMV/Controller.swift",
+        "repo/Sources/EMV/Overlay.swift",
+        "repo/Package.swift"
+      ],
+      "requested_writes": [
+        "preview/Observe.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "test-fix-1",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 48.6,
+      "turns": 7,
+      "tool_counts": {
+        "Read": 2,
+        "Edit": 4
+      },
+      "read": [
+        "preview/Observe.swift"
+      ],
+      "requested_writes": [
+        "preview/Observe.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "visual-critique",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 63.5,
+      "turns": 7,
+      "tool_counts": {
+        "Read": 6
+      },
+      "read": [
+        "reference/magpie/font-settings.png",
+        "reference/freefall/freefall-app-popover-light.png",
+        "preview/round1/02-configured-ready.png",
+        "preview/round1/03-listening-synthetic.png",
+        "preview/round1/05-model-settings-synthetic.png",
+        "preview/round1/06-dark-mode-synthetic.png"
+      ],
+      "requested_writes": [],
+      "tool_errors": 0
+    },
+    {
+      "task": "ui1",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 815.5,
+      "turns": 42,
+      "tool_counts": {
+        "Read": 27,
+        "Edit": 14
+      },
+      "read": [
+        "reference/magpie/app.css",
+        "reference/freefall/PopoverView.swift",
+        "reference/freefall/Overlay.swift",
+        "repo/Sources/EMV/Views.swift",
+        "repo/Sources/EMV/Overlay.swift",
+        "repo/Sources/EMV/CommandBar.swift",
+        "repo/Sources/EMV/Application.swift",
+        "repo/Sources/EMV/Controller.swift",
+        "repo/Sources/EMV/Shortcuts.swift",
+        "repo/scripts/check-permissions.py",
+        "repo/Package.swift",
+        "repo/Info.plist"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Views.swift",
+        "repo/Sources/EMV/Overlay.swift",
+        "repo/Sources/EMV/CommandBar.swift",
+        "repo/Sources/EMV/Application.swift",
+        "repo/Sources/EMV/Controller.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "comparison",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 190.8,
+      "turns": 5,
+      "tool_counts": {
+        "Read": 3,
+        "Edit": 1
+      },
+      "read": [
+        "preview/Observe.swift",
+        "preview/before/03-listening-synthetic.png",
+        "preview/round1/03-listening-synthetic.png"
+      ],
+      "requested_writes": [
+        "preview/Compare.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "app-bridge",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 157.3,
+      "turns": 17,
+      "tool_counts": {
+        "Read": 8,
+        "Edit": 8
+      },
+      "read": [
+        "repo/Sources/EMV/CommandBar.swift",
+        "repo/Sources/EMV/Application.swift",
+        "repo/Sources/EMV/Controller.swift",
+        "repo/Sources/EMV/Shortcuts.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/CommandBar.swift",
+        "repo/Sources/EMV/Application.swift",
+        "repo/Sources/EMV/Controller.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "window-restore",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 14.5,
+      "turns": 3,
+      "tool_counts": {
+        "Read": 1,
+        "Edit": 1
+      },
+      "read": [
+        "repo/Sources/EMV/Application.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Application.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "pointer-bridge",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 108.7,
+      "turns": 7,
+      "tool_counts": {
+        "Read": 3,
+        "Edit": 3
+      },
+      "read": [
+        "repo/Sources/EMV/Controller.swift",
+        "repo/Sources/EMV/Overlay.swift",
+        "repo/Sources/EMV/Desktop.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Controller.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "app-icon",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 201.1,
+      "turns": 9,
+      "tool_counts": {
+        "Read": 7,
+        "Edit": 1
+      },
+      "read": [
+        "repo/scripts/icon.swift",
+        "preview/icon-baseline/dist/EMV.iconset/icon_512x512.png",
+        "preview/icon-baseline/dist/EMV.iconset/icon_16x16.png",
+        "repo/Sources/EMV/Views.swift",
+        "repo/Sources/EMV/Overlay.swift",
+        "reference/vision.md",
+        "preview/icon-baseline/dist/EMV.iconset/icon_32x32.png"
+      ],
+      "requested_writes": [
+        "repo/scripts/icon.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "observe-states",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 406.3,
+      "turns": 17,
+      "tool_counts": {
+        "Read": 6,
+        "Edit": 10
+      },
+      "read": [
+        "preview/Observe.swift",
+        "repo/Sources/EMV/Views.swift",
+        "repo/Sources/EMV/Controller.swift"
+      ],
+      "requested_writes": [
+        "preview/Observe.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "pointer-qa",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 735.5,
+      "turns": 43,
+      "tool_counts": {
+        "Read": 15,
+        "Edit": 27
+      },
+      "read": [
+        "repo/Sources/EMV/Overlay.swift",
+        "repo/Sources/EMV/Controller.swift",
+        "reference/vision.md",
+        "preview/PointerProof.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Overlay.swift",
+        "preview/PointerProof.swift"
+      ],
+      "tool_errors": 2
+    },
+    {
+      "task": "ui-polish",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 778.6,
+      "turns": 47,
+      "tool_counts": {
+        "Read": 30,
+        "Edit": 16
+      },
+      "read": [
+        "reference/critique.md",
+        "reference/vision.md",
+        "preview/round1/02-configured-ready.png",
+        "preview/round1/03-listening-synthetic.png",
+        "preview/round1/05-model-settings-synthetic.png",
+        "preview/round1/06-dark-mode-synthetic.png",
+        "reference/magpie/font-settings.png",
+        "reference/freefall/freefall-app-popover-dark.png",
+        "reference/freefall/freefall-app-popover-light.png",
+        "repo/Sources/EMV/Views.swift",
+        "repo/Sources/EMV/Controller.swift",
+        "repo/Sources/EMV/Shortcuts.swift",
+        "repo/Sources/VoiceCore/CorrectionFence.swift",
+        "repo/scripts/check-permissions.py"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Views.swift"
+      ],
+      "tool_errors": 2
+    },
+    {
+      "task": "usage",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 196.1,
+      "turns": 17,
+      "tool_counts": {
+        "Read": 8,
+        "Edit": 8
+      },
+      "read": [
+        "repo/README.md",
+        "repo/Sources/EMV/CommandBar.swift",
+        "repo/Sources/EMV/Application.swift",
+        "repo/Sources/EMV/Controller.swift",
+        "repo/Sources/EMV/Shortcuts.swift",
+        "repo/Sources/EMV/Overlay.swift",
+        "repo/Sources/EMV/Views.swift"
+      ],
+      "requested_writes": [
+        "repo/README.md"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "motion-typing",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 10.1,
+      "turns": 3,
+      "tool_counts": {
+        "Read": 1,
+        "Edit": 1
+      },
+      "read": [
+        "repo/Sources/EMV/PointerMotion.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/PointerMotion.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "audio-binding",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 22.4,
+      "turns": 7,
+      "tool_counts": {
+        "Read": 5,
+        "Edit": 1
+      },
+      "read": [
+        "repo/Sources/EMV/Controller.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Controller.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "motion-foundation",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 48.1,
+      "turns": 8,
+      "tool_counts": {
+        "Read": 3,
+        "Edit": 4
+      },
+      "read": [
+        "repo/Sources/EMV/PointerMotion.swift",
+        "repo/Tests/PointerMotion/PointerMotionTests.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/PointerMotion.swift",
+        "repo/Tests/PointerMotion/PointerMotionTests.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "ui-final",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 364.3,
+      "turns": 32,
+      "tool_counts": {
+        "Read": 13,
+        "Edit": 18
+      },
+      "read": [
+        "preview/round3/02-configured-ready.png",
+        "preview/round3/03-listening-synthetic.png",
+        "preview/round3/06-dark-mode-synthetic.png",
+        "preview/round3/05-model-settings-synthetic.png",
+        "preview/round3/13-approval-long-light-synthetic.png",
+        "repo/Sources/EMV/Views.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Views.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "permission-type",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 11.8,
+      "turns": 3,
+      "tool_counts": {
+        "Read": 2
+      },
+      "read": [
+        "repo/Sources/EMV/Views.swift"
+      ],
+      "requested_writes": [],
+      "tool_errors": 0
+    },
+    {
+      "task": "legibility",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 131.3,
+      "turns": 20,
+      "tool_counts": {
+        "Read": 13,
+        "Edit": 6
+      },
+      "read": [
+        "preview/round4/02-configured-ready.png",
+        "preview/round4/03-listening-synthetic.png",
+        "preview/round4/06-dark-mode-synthetic.png",
+        "repo/Sources/EMV/Views.swift",
+        "repo/README.md"
+      ],
+      "requested_writes": [
+        "repo/README.md",
+        "repo/Sources/EMV/Views.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "motion-tests",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 647.7,
+      "turns": 43,
+      "tool_counts": {
+        "Read": 19,
+        "Edit": 23
+      },
+      "read": [
+        "repo/Sources/EMV/Overlay.swift",
+        "preview/PointerProof.swift",
+        "preview/pointer-round1/pointer.png",
+        "repo/Sources/EMV/PointerMotion.swift",
+        "repo/Tests/PointerMotion/PointerMotionTests.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/PointerMotion.swift",
+        "repo/Sources/EMV/Overlay.swift",
+        "repo/Tests/PointerMotion/PointerMotionTests.swift",
+        "preview/PointerProof.swift"
+      ],
+      "tool_errors": 2
+    },
+    {
+      "task": "contrast-proof",
+      "client": "Claude Code",
+      "version": "2.1.348",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 284.0,
+      "turns": 7,
+      "tool_counts": {
+        "Read": 4,
+        "Edit": 2
+      },
+      "read": [
+        "repo/Sources/EMV/Views.swift",
+        "preview/Observe.swift",
+        "preview/round4/02-configured-ready.png",
+        "preview/round4/06-dark-mode-synthetic.png"
+      ],
+      "requested_writes": [
+        "preview/ContrastProof.swift"
+      ],
+      "tool_errors": 0
+    }
+  ],
+  "implementation_sha256": {
+    "Sources/EMV/Application.swift": "08ca15ede1fb5262b432b2a188ccaf6b576ea7ea688728322f3ab8e21cee9c8c",
+    "Sources/EMV/CommandBar.swift": "41797664abeeefdabef0f257b3c16163384de8af3c2428473c6ea7ed478ae29b",
+    "Sources/EMV/Controller.swift": "6ad8a25b86688c387d5d0891ced4c31089f97229851a9fdd0600b0d92cedd9b1",
+    "Sources/EMV/Overlay.swift": "6bb495b9f242d8b0f34268cf6a656dac3effb8f3e8aafea52a44070c7e894c4d",
+    "Sources/EMV/PointerMotion.swift": "36c670af062d816f1cc9b44cd430b81505415e15783c0458fc4f14078c611418",
+    "Sources/EMV/Views.swift": "fc3c8e782197ddfd0f3c964e7c204be8e955cc7e25c1f853cff59bd22f517228",
+    "Tests/PointerMotion/PointerMotionTests.swift": "c24088f4095464e4550990a260151935ceeec69cadb991492f11ce1e633c2a95",
+    "scripts/icon.swift": "7bfae5415db1ef827c0a89088936296c21b10189bfb2de96337d1521bd907fda"
+  },
+  "preview_tool_sha256": {
+    "Compare.swift": "8c7c0807fa53d57d69a4e8e471a82b8e986c3ae0ea6a0fe13c203845120c3675",
+    "ContrastProof.swift": "a98ef0594969bda6a671839c2d73289abffd043da0792fc1117d2e5365bf43ee",
+    "Observe.swift": "8a9a4a8441d1745da670c00c9cc862de3c2cb83f9e724ed6afa613f6fc93939d",
+    "PointerProof.swift": "02ac0227fb1a6aefa3b3d55ec32400c045e4c274487188d740695073cb4b49d1"
+  },
+  "previews_sha256": {
+    "approval.png": "34431df0c8043c2d2dd30d4681382f203c122cb5eb77a3d15efe89ecf5c7ae9d",
+    "comparison-dark.png": "1f3c4dc6f3cd1b1e23e5236c98a139c9a20f1803d3c74b29d1c6209540349a64",
+    "comparison-listening.png": "cf0d5b6bad4e3be703ac7424e5a17f998c108c0c38617be3dec58050271f3d7b",
+    "comparison-ready.png": "8eb98370e6e42b644da2c7e715ec291ed8328ff4613a2e6347b18941aa03bfca",
+    "comparison-settings.png": "d8120306a21d6b1c8253d9d64ab6ffade1f7376a5ef2212de6c96b77db38f1d6",
+    "dark.png": "f2faace0c435727f26799d23b90139fa44f6bd66561c048dcc5658b676d8722c",
+    "first-run-full.png": "167060cf7d145ae9e0ba5b44bf08c74b0656f3cc3fec4978e306824c92c783c9",
+    "first-run.png": "e2e83bf1559361f39577bbfcc2556e33031465d379f6dc1f4d265990b3bb9dc0",
+    "icon.png": "41b58a0f789286c765be3b0fce3f80929238625d0586085f845ee7fd9d5a1e82",
+    "listening.png": "9b46b2d1e2f66714a645c0b471ecae67fc4145dc12a92326a240f2de7d28081d",
+    "pointer.gif": "e95eb90e6170d0b1d3b788f56f73757f72f50e68b6d250df475c2cf25fd8e67c",
+    "pointer.png": "fc6276c618f3bc5b20119265e5c510e96302b73b795f616141ecb2f1e402933e",
+    "ready.png": "78599087113c039f6ecb0b90d2abfdd95419c1821e75fef55742d550290112cb",
+    "recent.png": "bca07fd4fb66750ce24754ed0acb1b6616bf0cc62f6e337b0257c0b7a04a7411",
+    "settings-full.png": "f6c0d2698502dd0263848833170cb5381b8a5f9a972e1fe6080f0f01123da380",
+    "settings.png": "656f10225ef9c6b000d220f207f12dc261a44f63b4536b6ff5dc8b63d642788e",
+    "working.png": "83e579d556c4a06d9fd27fb388790a3d99080ef330abba9cd968cdfd3d1fec97"
+  },
+  "all_returned_models": [
+    "kimi-k3.1-pro"
+  ],
+  "all_sessions_verified": true,
+  "qa": {
+    "method": "Isolated macOS native offscreen render with synthetic state. No OS capture or input events. Numerical samples are not physical display frame-rate measurements.",
+    "debug": "Build of product 'EMV' complete! (2.13s)",
+    "release": "Build of product 'EMV' complete! (6.88s)",
+    "dashboard": "OBSERVE PASS: 10 synthetic Dashboard states at 3 viewport(s), 4 synthetic Approval states; scale=2; no visible/active windows; no clicks or dispatch",
+    "nonblank_renders": 34,
+    "lab_layout_checks": 9,
+    "approval_renders_no_action": 4,
+    "pointer_draw": "SUMMARY | 15/15 assertions passed; 非真实屏幕帧率，未执行系统交互",
+    "pointer_math": "SUMMARY | 10/10 assertions passed",
+    "gif": {
+      "codec_name": "gif",
+      "width": "720",
+      "height": "320",
+      "r_frame_rate": "50/1",
+      "avg_frame_rate": "50/1",
+      "duration": "4.000000",
+      "nb_frames": "200"
+    },
+    "icon": "All ten sizes verified before and after iconutil round trip.",
+    "ui_hashes_verified": true,
+    "contrast": {
+      "method": "SwiftUI appearsActive override, hidden NSHostingView. Ratios of sRGB design colors versus background. Footer estimates from rendered pixels may vary with antialiasing. No foreground activation.",
+      "target": 4.5,
+      "nonblank_renders": 4,
+      "ratio_to_one": {
+        "01-light-appears-active": {
+          "secondary/window": 6.349,
+          "secondary/surface": 6.923,
+          "secondary/raised-keycap-and-badges": 6.225,
+          "secondary/sunken-small-text": 6.512,
+          "麦克风已授权": 6.307,
+          "辅助功能已授权": 6.307
+        },
+        "02-light-appears-inactive-simulated": {
+          "secondary/window": 6.349,
+          "secondary/surface": 6.923,
+          "secondary/raised-keycap-and-badges": 6.225,
+          "secondary/sunken-small-text": 6.512,
+          "麦克风已授权": 6.307,
+          "辅助功能已授权": 6.307
+        },
+        "03-dark-appears-active": {
+          "secondary/window": 8.477,
+          "secondary/surface": 7.315,
+          "secondary/raised-keycap-and-badges": 6.31,
+          "secondary/sunken-small-text": 8.048,
+          "麦克风已授权": 8.497,
+          "辅助功能已授权": 8.497
+        },
+        "04-dark-appears-inactive-simulated": {
+          "secondary/window": 8.477,
+          "secondary/surface": 7.315,
+          "secondary/raised-keycap-and-badges": 6.31,
+          "secondary/sunken-small-text": 8.048,
+          "麦克风已授权": 8.497,
+          "辅助功能已授权": 8.497
+        }
+      }
+    },
+    "scenarios": [
+      {
+        "name": "01-initial-unconfigured",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "02-configured-ready",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "03-listening-synthetic",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "04-recent-synthetic-demo",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "05-model-settings-synthetic",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "06-dark-mode-synthetic",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "07-working-synthetic",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "08-error-hotkey-conflict-synthetic",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "09-dark-settings-synthetic",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "10-configured-no-authorization-synthetic",
+        "logical_size": "680x620",
+        "nonblank": true
+      },
+      {
+        "name": "01-initial-unconfigured",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "02-configured-ready",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "03-listening-synthetic",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "04-recent-synthetic-demo",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "05-model-settings-synthetic",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "06-dark-mode-synthetic",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "07-working-synthetic",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "08-error-hotkey-conflict-synthetic",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "09-dark-settings-synthetic",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "10-configured-no-authorization-synthetic",
+        "logical_size": "740x720",
+        "nonblank": true
+      },
+      {
+        "name": "01-initial-unconfigured",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "02-configured-ready",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "03-listening-synthetic",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "04-recent-synthetic-demo",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "05-model-settings-synthetic",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "06-dark-mode-synthetic",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "07-working-synthetic",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "08-error-hotkey-conflict-synthetic",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "09-dark-settings-synthetic",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "10-configured-no-authorization-synthetic",
+        "logical_size": "920x820",
+        "nonblank": true
+      },
+      {
+        "name": "11-approval-short-light-synthetic",
+        "logical_size": "460x190",
+        "nonblank": true
+      },
+      {
+        "name": "12-approval-short-dark-synthetic",
+        "logical_size": "460x190",
+        "nonblank": true
+      },
+      {
+        "name": "13-approval-long-light-synthetic",
+        "logical_size": "460x190",
+        "nonblank": true
+      },
+      {
+        "name": "14-approval-long-dark-synthetic",
+        "logical_size": "460x190",
+        "nonblank": true
+      }
+    ],
+    "checks": {
+      "motion": [
+        "60Hz 时长、端点与有限数 | frames=40, duration=320.000ms",
+        "120Hz 时长、端点与有限数 | frames=78, duration=320.000ms",
+        "短路径与跨屏长路径 | short=110.0ms, long=320.0ms",
+        "重复同点无漂移且不空转",
+        "连续改向位置连续且有限 | maxJump=0.000000000pt",
+        "60Hz 短路径反转无末帧大跳 | maxTurn=15.000deg",
+        "120Hz 短路径反转无末帧大跳 | maxTurn=7.500deg",
+        "四个方向的旋转后箭尖均朝目标",
+        "减少动态效果无运动且点击静态",
+        "点击相位与有界停止时间"
+      ],
+      "pointer": [
+        "60Hz 合成采样首尾/有限数 | steps=21, duration=320.000ms, end=(860.0000,420.0000), click=0.000",
+        "60Hz 时长边界与到位零速度 | before=0.0, justBefore=0.999997, after=1.0",
+        "120Hz 合成采样首尾/有限数 | steps=40, duration=320.000ms, end=(860.0000,420.0000), click=0.000",
+        "120Hz 时长边界与到位零速度 | before=0.0, justBefore=0.999997, after=1.0",
+        "极短距离不空转 | duration=0.0ms",
+        "跨屏长距离有界时长/无 NaN | distance=4237.9pt, duration=320.0ms, final=(2560.0, 900.0)",
+        "重复同点不漂移 | duration=0.0ms, samples=4",
+        "减少动态效果无移动/静态点击 | duration=0.0ms, click=0.35",
+        "连续改向位置连续 | jump=0.000000000pt, inheritedV=(808.07,377.87)",
+        "多个短动作连续接续 | segments=10, maxJump=0.000000000pt",
+        "朝向跨 ±π 走最短路径 | step=0.4714deg",
+        "短路径反转与末帧朝向有界 | maxTurn=15.0000deg",
+        "箭尖几何与四方向目标一致 | tail=(20,-23), tip=(0,0)",
+        "点击相位与动画停止边界 | p0=0.0, p160=0.5, p400=1.0, stop=820ms",
+        "真实 CursorView.draw 回调一次性 | drawCalls=2, callbacks=1"
+      ]
+    }
+  },
+  "metadata_scope": "CLI request, returned assistant model and modelUsage keys. No independent attestation of provider-internal model routing. The CLI emitted an unrecognized_model warning for this custom model name.",
+  "readme_sha256_at_ui_handoff": "6985b3c19ff3bb1542593d3fb73245b99a2174860a15b860b4d38aa0abac1f30"
+}

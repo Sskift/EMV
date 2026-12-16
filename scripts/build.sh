@@ -20,6 +20,15 @@ fi
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp Info.plist "$bundle/Contents/"
 cp ".build/$config/EMV" "$bundle/Contents/MacOS/"
+# The linker includes absolute developer paths in the Mach-O debug map.
+# Strip only this staged release copy, then sign the finished bundle below.
+if [[ "$config" == release ]]; then
+  exe="$bundle/Contents/MacOS/EMV"
+  if codesign -d "$exe" >/dev/null 2>&1; then
+    codesign --remove-signature "$exe"
+  fi
+  xcrun strip -S "$exe"
+fi
 if [[ -e scripts/icon.swift ]]; then
   swift scripts/icon.swift
   iconutil -c icns dist/EMV.iconset -o "$bundle/Contents/Resources/EMV.icns"
