@@ -37,3 +37,17 @@ test-viewer: report
 
 audit:
 	python3 scripts/check-replays.py $(if $(SAMPLES),--samples "$(SAMPLES)")
+
+# Standalone test tools. No keychain, AX access, network calls or app install.
+.PHONY: view-bench trial-bench test-views sweep-turns
+BENCH_FLAGS = -parse-as-library -O -I .build/release/Modules .build/release/VoiceCore.build/*.swift.o
+
+view-bench:
+	swift build --target VoiceCore -c release
+	swiftc $(BENCH_FLAGS) scripts/view-bench.swift -o .build/view-bench
+
+trial-bench: view-bench
+	swiftc $(BENCH_FLAGS) -D CLOUD_TRIAL scripts/view-bench.swift scripts/cloud-trial.swift -o .build/cloud-trial
+
+sweep-turns: view-bench
+	swiftc $(BENCH_FLAGS) scripts/sweep-turns.swift -o .build/sweep-turns
