@@ -243,6 +243,10 @@ struct Measurements {
   func start(live handsFree: Bool) {
     stop(silent: true, clearNumbers: false)
     refresh()
+    guard micGranted else {
+      fail(Problem("请在 EMV 主面板授权麦克风，快捷键不会申请权限"))
+      return
+    }
     loadSpeechIfNeeded()
     guard hasASR else {
       showSettings = true
@@ -267,10 +271,7 @@ struct Measurements {
     statusChanged?()
     speechTask = Task {
       do {
-        let granted = await Microphone.authorization()
         guard session == token, listening, !Task.isCancelled else { return }
-        guard granted else { throw Problem("请允许 EMV 使用麦克风") }
-        micGranted = true
         if shareLabels || isLab { Network.warmPlanner(planner) }
         let audio = try mic.open { [weak self] value, tail in
           Task { @MainActor in

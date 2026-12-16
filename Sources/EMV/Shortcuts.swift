@@ -51,10 +51,14 @@ import Carbon.HIToolbox
     {
       monitors.append(local)
     }
+    // Command hotkeys use Carbon. A global key listener is optional. Never
+    // request Input Monitoring on launch just to support bare Escape.
+    var events: NSEvent.EventTypeMask = [
+      .mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel,
+    ]
+    if CGPreflightListenEventAccess() { events.insert(.keyDown) }
     if let global = NSEvent.addGlobalMonitorForEvents(
-      matching: [
-        .mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown, .leftMouseDragged, .scrollWheel,
-      ],
+      matching: events,
       handler: { [weak self] e in
         guard let self, let control = self.c, control.busy,
           e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Desktop.tag

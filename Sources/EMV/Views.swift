@@ -55,6 +55,30 @@ struct Dashboard: View {
   @State private var text = ""
   @State private var asr = ""
   @State private var llm = ""
+  @State private var microphonePending = false
+  @State private var microphoneAsked = false
+  private var microphoneSettings: Bool {
+    microphoneAsked || AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined
+  }
+  /// Only the visible permission button may trigger the macOS sheet. Never
+  /// follow a denial with a second prompt or a jump into System Settings.
+  private func microphoneButton() {
+    guard !microphonePending else { return }
+    c.refresh()
+    guard !c.micGranted else { return }
+    if microphoneSettings {
+      openPrivacy("Microphone")
+      return
+    }
+    microphonePending = true
+    microphoneAsked = true
+    Task { @MainActor in
+      _ = await AVCaptureDevice.requestAccess(for: .audio)
+      microphonePending = false
+      c.refresh()
+      if !c.micGranted { c.message = "麦克风未授权。需要时可点「麦克风设置」" }
+    }
+  }
   private func status(_ ok: Bool, _ label: String) -> some View {
     HStack(spacing: 6) {
       Circle().fill(ok ? accent : Color.gray).frame(width: 6, height: 6)
@@ -71,11 +95,12 @@ struct Dashboard: View {
       }
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
-  private func permission(_ label: String, _ enabled: Bool, _ fn: @escaping () -> Void) -> some View
-  {
+  private func permission(
+    _ label: String, _ enabled: Bool, inactive: String, _ fn: @escaping () -> Void
+  ) -> some View {
     Button(action: fn) {
       Label(
-        enabled ? "\(label)已授权" : "允许\(label)", systemImage: enabled ? "checkmark.circle" : "lock"
+        enabled ? "\(label)已授权" : inactive, systemImage: enabled ? "checkmark.circle" : "lock"
       ).font(.system(size: 12))
     }
     .disabled(enabled)
@@ -109,17 +134,14 @@ struct Dashboard: View {
       if c.showSettings { settings } else { workspace }
       Spacer(minLength: 0)
       HStack {
-        permission("麦克风", c.micGranted) {
-          Task {
-            if !(await Microphone.authorization()) { openPrivacy("Microphone") }
-            c.refresh()
-          }
-        }
-        permission("辅助功能", c.trusted) {
-          let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-          _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
-          openPrivacy("Accessibility")
-        }
+        permission(
+          "麦克风", c.micGranted,
+          inactive: microphonePending ? "等待授权" : microphoneSettings ? "麦克风设置" : "允许麦克风"
+        ) { microphoneButton() }.disabled(microphonePending)
+        permission("辅助功能", c.trusted, inactive: "辅助功能设置") {
+          c.refresh()
+          if !c.trusted { openPrivacy("Accessibility") }
+        }.help("如果列表里没有 EMV，可用加号选择已安装的 EMV.app")
         Spacer()
         Button("刷新权限") { c.refresh() }.buttonStyle(.plain).foregroundStyle(faint)
         Button("退出 EMV") { NSApp.terminate(nil) }.buttonStyle(.plain).foregroundStyle(faint)

@@ -4,16 +4,14 @@ import VoiceCore
 typealias PCMStream = AsyncThrowingStream<Data, Error>
 
 final class Microphone {
-  private let engine = AVAudioEngine()
+  private lazy var engine = AVAudioEngine()
   private var output: PCMStream.Continuation?
   private var active = false
   var isActive: Bool { active }
-  static func authorization() async -> Bool {
-    let status = AVCaptureDevice.authorizationStatus(for: .audio)
-    if status == .notDetermined { return await AVCaptureDevice.requestAccess(for: .audio) }
-    return status == .authorized
-  }
   func open(meter: @escaping @Sendable (Float, Double?) -> Void) throws -> PCMStream {
+    guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+      throw Problem("麦克风未授权。请在 EMV 面板点麦克风按钮")
+    }
     let node = engine.inputNode
     let source = node.outputFormat(forBus: 0)
     guard source.sampleRate > 0, source.channelCount > 0,
