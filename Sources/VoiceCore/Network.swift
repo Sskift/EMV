@@ -1,0 +1,114 @@
+import Foundation
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) { completionHandler(nil) }
+}
+
+public enum Network {
+  private static let session: URLSession = {
+    let c = URLSessionConfiguration.ephemeral
+    c.urlCache = nil
+    c.httpShouldSetCookies = false
+    c.timeoutIntervalForResource = 360
+    c.timeoutIntervalForRequest = 12
+    return URLSession(configuration: c, delegate: NoRedirect(), delegateQueue: nil)
+  }()
+
+  public static func plan(
+    _ config: PlannerConfig, text: String, app: String, targets: [Target],
+    history: [String] = [], onToken: @escaping () -> Void = {}
+  ) async throws -> Step {
+    for off in [true, false] {
+      try Task.checkCancellation()
+      let req = try PlannerWire.request(
+        config, text: text, app: app, targets: targets, history: history, thinkingOff: off)
+      let (bytes, response) = try await session.bytes(for: req)
+      defer { bytes.task.cancel() }
+      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+      if off && [400, 422].contains(status) { continue }
+      guard status == 200 else { throw Problem("推理请求失败 · HTTP \(status)") }
+      var first = true
+      var parser = FirstLine()
+      for try await line in bytes.lines {
+        try Task.checkCancellation()
+        if first && line.hasPrefix("data:") {
+          onToken()
+          first = false
+        }
+        if let command = try parser.read(line) {
+          return try PlannerWire.decode(command, targets: targets)
+        }
+      }
+      // An EOF can be a severed connection halfway through a target number.
+      throw Problem("模型连接提前结束，未执行")
+    }
+    throw Problem("请检查模型参数")
+  }
+
+  public static func transcribe(
+    key: String, audio: AsyncThrowingStream<Data, Error>,
+    silence: Int?, delay: String = "low", receive: @escaping @Sendable (SpeechEvent) async -> Void
+  ) async throws {
+    guard !key.isEmpty, key.rangeOfCharacter(from: .controlCharacters) == nil else {
+      throw Problem("请先保存豆包语音 Key")
+    }
+    var request = URLRequest(url: SpeechWire.endpoint, timeoutInterval: 12)
+    request.setValue(key, forHTTPHeaderField: "X-Api-Key")
+    let socket = session.webSocketTask(with: request)
+    socket.maximumMessageSize = 1 << 20
+    socket.resume()
+    func next() async throws -> SpeechEvent {
+      switch try await socket.receive() {
+      case .string(let s): return try SpeechWire.read(Data(s.utf8))
+      case .data(let d): return try SpeechWire.read(d)
+      @unknown default: throw Problem("语音识别事件无效")
+      }
+    }
+    do {
+      try await withTaskCancellationHandler {
+        try await socket.send(.string(SpeechWire.create(silence: silence, delay: delay)))
+        guard try await next() == .ready else { throw Problem("豆包会话未就绪") }
+        await receive(.ready)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+          group.addTask {
+            for try await packet in audio {
+              try Task.checkCancellation()
+              try await socket.send(.string(SpeechWire.chunk(packet)))
+            }
+            try Task.checkCancellation()
+            try await socket.send(.string(SpeechWire.close))
+            try await Task.sleep(for: .seconds(5))
+            throw Problem("等待最后一句转写超时")
+          }
+          group.addTask {
+            while !Task.isCancelled {
+              let event = try await next()
+              try Task.checkCancellation()
+              await receive(event)
+              if event == .closed { return }
+            }
+          }
+          do { try await group.next() } catch {
+            socket.cancel(with: .goingAway, reason: nil)
+            group.cancelAll()
+            throw error
+          }
+          group.cancelAll()
+        }
+        socket.cancel(with: .normalClosure, reason: nil)
+      } onCancel: {
+        socket.cancel(with: .goingAway, reason: nil)
+      }
+    } catch {
+      socket.cancel(with: .goingAway, reason: nil)
+      if let code = (socket.response as? HTTPURLResponse)?.statusCode, code != 101 {
+        throw Problem("豆包握手失败 · HTTP \(code)，检查 Key 和模型开通状态")
+      }
+      throw error
+    }
+  }
+}

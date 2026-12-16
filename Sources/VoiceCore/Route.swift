@@ -1,0 +1,176 @@
+import CoreGraphics
+import Foundation
+
+public struct Problem: LocalizedError {
+  public let errorDescription: String?
+  public init(_ text: String) { errorDescription = text }
+}
+
+public enum Shortcut: String, CaseIterable, Sendable {
+  case find, back, forward, nextTab, previousTab, newTab, zoomIn, zoomOut, top, bottom, escape,
+    address, copy, selectAll
+  public var browserOnly: Bool {
+    [.back, .forward, .newTab, .nextTab, .previousTab, .address].contains(self)
+  }
+  public var name: String {
+    switch self {
+    case .find: return "查找"
+    case .back: return "后退"
+    case .forward: return "前进"
+    case .nextTab: return "下一个标签页"
+    case .previousTab: return "上一个标签页"
+    case .newTab: return "新建标签页"
+    case .zoomIn: return "放大"
+    case .zoomOut: return "缩小"
+    case .top: return "回到顶部"
+    case .bottom: return "到底部"
+    case .escape: return "退出弹窗"
+    case .address: return "地址栏"
+    case .copy: return "复制"
+    case .selectAll: return "全选"
+    }
+  }
+}
+
+public struct Target: Equatable, Sendable {
+  public let id: Int
+  public let name: String
+  public let role: String
+  public let frame: CGRect
+  public let token: String
+  public var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
+  public init(_ id: Int, _ name: String, _ role: String, _ frame: CGRect) {
+    self.id = id
+    self.name = name
+    self.role = role
+    self.frame = frame
+    token = Router.token(name)
+  }
+}
+
+public enum Action: Equatable, Sendable {
+  case point(Int)
+  case click(Int)
+  case scroll(Int)
+  case key(Shortcut)
+  case type(String)
+  case open(String)
+  case stop
+  public var id: Int? {
+    switch self {
+    case .click(let i), .point(let i): return i
+    default: return nil
+    }
+  }
+  public func title(_ targets: [Target]) -> String {
+    let label = targets.first { $0.id == id }?.name ?? "目标"
+    switch self {
+    case .point: return "指向 " + label
+    case .click: return "点击 " + label
+    case .scroll(let n): return n > 0 ? "向下滚动" : "向上滚动"
+    case .key(let k): return k.name
+    case .type(let value): return "输入 \(value.count) 个字符"
+    case .open(let name): return "打开 " + name
+    case .stop: return "停止"
+    }
+  }
+}
+
+public enum Router {
+  private static let ignored = CharacterSet.whitespacesAndNewlines.union(
+    CharacterSet(charactersIn: "，。！？,.!?、:：‘’“”「」"))
+  public static func token(_ s: String) -> String {
+    s.folding(
+      options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX")
+    )
+    .components(separatedBy: ignored).joined()
+  }
+  static let simple: [String: Action] = {
+    var map: [String: Action] = [:]
+    func bind(_ names: String, _ a: Action) {
+      for x in names.split(separator: "|") { map[token(String(x))] = a }
+    }
+    bind("停止|停|停下|取消|别动|算了|stop|cancel|暂停", .stop)
+    bind("下滑|往下滑|向下滚动|往下滚动|向下滚|往下滚|下滚|下翻|向下翻页|往下翻|下一页|往下|向下|scroll down|page down", .scroll(600))
+    bind("上滑|往上滑|向上滚动|往上滚动|向上滚|往上滚|上滚|上翻|向上翻页|往上翻|上一页|往上|向上|scroll up|page up", .scroll(-600))
+    bind("往下一点|向下一点|下滑一点|往下滚一点", .scroll(180))
+    bind("往上一点|向上一点|上滑一点|往上滚一点", .scroll(-180))
+    bind("查找|页内查找|页面查找|find", .key(.find))
+    bind("后退|返回上一页|go back|back", .key(.back))
+    bind("前进|go forward", .key(.forward))
+    bind("下一个标签页|下个标签|下一个标签|下个标签页|next tab", .key(.nextTab))
+    bind("上一个标签页|上个标签|上一个标签|上个标签页|previous tab", .key(.previousTab))
+    bind("新建标签页|新标签页|打开新标签页|new tab", .key(.newTab))
+    bind("放大|放大一点|zoom in", .key(.zoomIn))
+    bind("缩小|缩小一点|zoom out", .key(.zoomOut))
+    bind("回到顶部|到顶部|回到最上面|go to top", .key(.top))
+    bind("到底部|滚到底部|回到底部|到最下面|go to bottom", .key(.bottom))
+    bind("地址栏|定位地址栏", .key(.address))
+    bind("全选|select all", .key(.selectAll))
+    bind("复制|copy", .key(.copy))
+    bind("退出弹窗|按esc|escape", .key(.escape))
+    return map
+  }()
+  public static func safeText(_ s: String) -> Bool {
+    !s.isEmpty && s.utf16.count <= 500 && s.rangeOfCharacter(from: .controlCharacters) == nil
+  }
+  public static func matches(_ s: String, in targets: [Target]) -> [Target] {
+    let t = token(s)
+    guard !t.isEmpty else { return [] }
+    let exact = targets.filter { $0.token == t }
+    if !exact.isEmpty { return exact }
+    if let num = Int(t.replacingOccurrences(of: "号", with: "")), t == "\(num)号" || t == "\(num)" {
+      return targets.filter { $0.id == num }
+    }
+    return []
+  }
+  public static func query(_ text: String) -> (click: Bool, label: String)? {
+    var s = token(text)
+    if s.hasPrefix("请") { s.removeFirst() }
+    for verb in [
+      "点击一下", "点击", "点一下", "按一下", "点开", "单击", "点", "指向", "指一下", "指给我看", "移到", "移动到", "click",
+      "pointat", "pointto", "showme",
+    ] where s.hasPrefix(verb) {
+      let label = String(s.dropFirst(verb.count))
+      guard !label.isEmpty else { return nil }
+      return (["点击一下", "点击", "点一下", "按一下", "点开", "单击", "点", "click"].contains(verb), label)
+    }
+    return nil
+  }
+  public static func route(_ text: String, in targets: [Target] = []) throws -> Action? {
+    let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    var s = token(original)
+    if s.hasPrefix("请") { s.removeFirst() }
+    if let hit = simple[s] { return hit }
+    for prefix in ["输入文字", "输入", "键入", "type "] where original.lowercased().hasPrefix(prefix) {
+      var literal = String(original.dropFirst(prefix.count))
+      while literal.first.map({ " ：:，,".contains($0) }) == true { literal.removeFirst() }
+      guard safeText(literal) else { throw Problem("请输入 1–500 个字符的单行文本") }
+      return .type(literal)
+    }
+    if let q = query(original) {
+      let found = matches(q.label, in: targets)
+      if found.count > 1 { throw Problem("存在同名控件，请用编号指定") }
+      if let only = found.first { return q.click ? .click(only.id) : .point(only.id) }
+    }
+    return nil
+  }
+  public static func requiresApproval(_ label: String) -> Bool {
+    let t = token(label)
+    return [
+      "发送", "发出", "发布", "提交", "确认", "支付", "购买", "转账", "清空", "删除", "移除", "卸载", "同意", "授权", "许可",
+      "允许", "安装", "下载", "共享", "分享", "登录", "退出", "关机", "重启", "保存", "覆盖", "订阅", "下单", "上传", "结算",
+      "send", "publish", "post", "submit", "confirm", "buy", "order", "pay", "transfer", "delete",
+      "remove", "trash", "erase", "allow", "grant", "agree", "subscribe", "install", "share",
+      "upload", "save", "purchase", "checkout", "signout", "logout", "close", "关闭",
+    ].contains { t.contains($0) }
+  }
+}
+
+public struct Latency {
+  public static func now() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
+  public static func percentile(_ x: [Double], _ q: Double) -> Double {
+    guard !x.isEmpty else { return 0 }
+    return x.sorted()[min(x.count - 1, max(0, Int(ceil(q * Double(x.count))) - 1))]
+  }
+}
