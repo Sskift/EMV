@@ -21,7 +21,7 @@ FILTERS = {
     "帮我找出打了星号的任务": "点击 已加星标",
 }
 FIELDS = (
-    "batch mode command expected status text method route action audio_ms ready_ms "
+    "batch mode command expected status reason text method route action audio_ms ready_ms "
     "first_partial_ms scan_ms asr_ms silence_ms model_first_ms plan_ms final_to_send_ms tail_to_send_ms "
     "start_to_send_ms send_to_receive_ms tail_to_receive_ms tail_to_draw_ms"
 ).split()
@@ -50,14 +50,31 @@ def validate_record(r):
             raise ValueError("Negative duration")
 
 
-def records(number, mode, lines, suite=TESTS):
+def interruption_reason(stderr):
+    # Log a category only. Do not copy untrusted provider messages or local paths.
+    for message, reason in [
+        ("没有听清目标", "incomplete_command"),
+        ("未找到全部专用测试按钮", "incomplete_scan"),
+        ("已离开专用测试窗口", "focus_changed"),
+        ("测试子窗口尚未就绪", "window_not_ready"),
+        ("没有豆包语音 Key", "missing_speech_key"),
+        ("未获得辅助功能权限", "missing_accessibility"),
+        ("测试按钮回执超时", "receipt_timeout"),
+    ]:
+        if message in stderr:
+            return reason
+    return "other"
+
+
+def records(number, mode, lines, suite=TESTS, *, stderr="", vad=None):
     if len(lines) > len(suite):
         raise ValueError("Unexpected additional reply")
     for i, (command, expected) in enumerate(suite.items()):
         row = dict(batch=number, command=command, expected=expected, mode=mode)
         if i == len(lines):
             # One terminated turn (possibly before input). Later prompts were not run.
-            row.update(status="interrupted")
+            row.update(status="interrupted", reason=interruption_reason(stderr),
+                       silence_ms=0 if mode == "release" else vad)
             yield row
             break
         entry = json.loads(lines[i])
@@ -76,9 +93,11 @@ def main():
     parser.add_argument("--app", type=Path, default=Path.home() / "Applications/EMV.app")
     parser.add_argument("--rounds", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--filters",action="store_true",help="Speak task-list filter requests")
-    parser.add_argument("--vad",type=int,choices=[120,160,200,320,500,800])
+    parser.add_argument("--filters", action="store_true", help="Speak task-list filter requests")
+    parser.add_argument("--vad", type=int, choices=[120, 160, 200, 320, 500, 800])
+    parser.add_argument("--only", choices=["release", "vad"], help="Run only this endpoint mode")
     args = parser.parse_args()
+    modes = [args.only] if args.only else ["release", "vad"]
     app = args.app.expanduser().resolve()
     if args.cloud and (args.output is None or not (app / "Contents/MacOS/EMV").is_file()):
         parser.error("Specify an installed EMV --app and new --output CSV.")
@@ -86,8 +105,10 @@ def main():
         folder = Path(td).resolve()
         suite = FILTERS if args.filters else TESTS
         files = synthesize(folder, suite)
-        seconds = args.rounds * sum(p.stat().st_size / 16000 + 1.24 for p in files)
-        print(f"{args.rounds*8} turns, {seconds:.2f} s synthetic audio including padding.", flush=True)
+        seconds = args.rounds * sum(p.stat().st_size / 32000 + (1 if m == "vad" else .24)
+                                   for p in files for m in modes)
+        turns = args.rounds * len(files) * len(modes)
+        print(f"{turns} turns, {seconds:.2f} s synthetic audio including padding.", flush=True)
         if not args.cloud:
             print("No requests or desktop actions performed.")
             return
@@ -97,7 +118,7 @@ def main():
             writer = csv.DictWriter(f, fieldnames=FIELDS, lineterminator="\n")
             writer.writeheader()
             for n in range(1, args.rounds + 1):
-                for mode in ["release", "vad"]:
+                for mode in modes:
                     flag = "--native-replay-live" if mode == "vad" else "--native-replay"
                     log = folder / f"{n}-{mode}.log"
                     err = log.with_suffix(".err")
@@ -105,7 +126,8 @@ def main():
                     subprocess.run(["open", "-nW", app, "--stdout", log, "--stderr", err,
                                     *env_args, "--args", flag, *files], check=True, timeout=90)
                     lines = log.read_text().splitlines()
-                    rows = list(records(n, mode, lines, suite))
+                    rows = list(records(n, mode, lines, suite,
+                                        stderr=err.read_text(errors="replace"), vad=args.vad))
                     writer.writerows(rows)
                     f.flush()
                     print(n, mode, [r["status"] for r in rows], flush=True)
