@@ -1,5 +1,7 @@
 # EMV 技术调研与复现实验
 
+> 早期实验记录，保留当时的版本和计时方式。最新结果见[边听边推理与真实点击](overlap.md)、[模型对照](models.md)和[权限说明](permissions.md)。
+
 2026-12-16 · Apple M5 Pro · Darwin 25.6.0 · Apple Swift 6.3.3
 
 ## 结论

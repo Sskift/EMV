@@ -1,4 +1,4 @@
-.PHONY: build test bench format install install-check owner-check
+.PHONY: build test bench format install install-check owner-check test-viewer report
 build:
 	./scripts/build.sh
 
@@ -26,3 +26,11 @@ bench: build
 
 format:
 	xcrun swift-format format --in-place --recursive Package.swift Sources Tests scripts/icon.swift
+
+report:
+	python3 scripts/build_report.py $(if $(SAMPLES),--samples "$(SAMPLES)") dist/report.html
+
+test-viewer: report
+	mkdir -p .build
+	swiftc -parse-as-library scripts/check-viewer.swift -o .build/check-viewer
+	.build/check-viewer dist/report.html
