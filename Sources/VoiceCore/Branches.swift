@@ -125,11 +125,12 @@ public enum Branches {
     return valid(groups, prefix: prefix, targets: targets) ? groups : []
   }
   static func allowed(_ t: Target) -> Bool {
-    ["AXButton", "AXTab", "AXRadioButton"].contains(t.role) && !Router.requiresApproval(t.name)
+    ["AXButton", "AXTab", "AXRadioButton"].contains(t.role) && !t.sensitiveName
   }
   public static func valid(_ groups: [[String]], prefix: String, targets: [Target]) -> Bool {
     guard (2...3).contains(groups.count), Spoken.eligible(prefix), !targets.isEmpty,
-      groups.allSatisfy({ (1...12).contains($0.count) })
+      groups.allSatisfy({ (1...14).contains($0.count) }),
+      groups.reduce(0, { $0 + $1.count }) <= 40
     else { return false }
     let lines = groups.flatMap { $0 }
     return Set(lines).count == lines.count

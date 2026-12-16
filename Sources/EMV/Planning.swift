@@ -60,7 +60,7 @@ extension Scene {
   private let allowRetry: Bool
   private var surface: Scene?
   init(_ mode: OverlapMode, memory: PhraseMemory, allowRetry: Bool = true) {
-    self.work = Overlap(mode, preferViews: true)
+    self.work = Overlap(mode, policy: .selective)
     self.memory = memory
     self.allowRetry = allowRetry
   }

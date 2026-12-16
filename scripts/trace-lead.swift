@@ -35,7 +35,7 @@ struct Coverage: Encodable {
       let window = Overlap(mode)
     #else
       let views = CommandLine.arguments.contains("--views")
-      let window = Overlap(mode, preferViews: views)
+      let window = Overlap(mode, policy: views ? .selective : .classic)
     #endif
     let final = sample.final
     var latest = ""

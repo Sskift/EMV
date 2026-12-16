@@ -15,6 +15,7 @@ struct Input: Codable {
   var text: String? = nil
   var press: Int? = nil
   var legacy: Bool? = nil
+  var suggestion: Int? = nil
 }
 struct Output: Codable {
   var status: String
@@ -163,12 +164,33 @@ final class Child {
         try emit(child.call(Input(labels: labels, detail: input.detail)))
       } else if let text = input.text {
         guard !scene.isEmpty else { throw Problem("no context") }
-        try emit(decide(text, scene: scene, legacy: input.legacy == true, child: child))
+        if let choice = input.suggestion {
+          try emit(syntheticSelection(text, choice: choice, scene: scene, child: child))
+        } else {
+          try emit(decide(text, scene: scene, legacy: input.legacy == true, child: child))
+        }
         scene = []
       } else {
         try emit(Output(status: "pong"))
       }
     }
+  }
+  /// Optional offline model comparison, confined to this child process.
+  /// An abstention cannot fall back to a system action or a different route.
+  static func syntheticSelection(_ text: String, choice: Int, scene: [Target], child: Child) throws
+    -> Output
+  {
+    let reject = Output(status: "reject")
+    guard choice > 0, choice <= scene.count, Spoken.eligible(text), isAllowed(scene[choice - 1]),
+      scene.filter({ $0.token == scene[choice - 1].token }).count == 1
+    else { return reject }
+    do {
+      if let action = try Router.route(text, in: scene), action != .click(choice) { return reject }
+      try TargetCheck.verify(Step(.click(choice)), text: text, targets: scene)
+    } catch { return reject }
+    return try perform(
+      id: choice, initial: Output(status: "candidate", review: true), scene: scene, pair: nil,
+      child: child)
   }
   static func decide(_ text: String, scene: [Target], legacy: Bool, child: Child) throws -> Output {
     var record = Output(status: "fallback")

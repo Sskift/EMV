@@ -19,6 +19,9 @@ public final class CorrectionFence: @unchecked Sendable {
   private let lock = NSLock()
   private var generation = 0
   private var detector = VoiceTail()
+  // PCM from the tap must win over the network queue. The same fence can
+  // still be driven by transport-only synthetic streams in NativeReplay.
+  private var capturedLocally = false
   private var sampleCount = 0
   private var times = [Double]()
   private var boundary: Double?
@@ -35,20 +38,34 @@ public final class CorrectionFence: @unchecked Sendable {
       if let ms, ms.isFinite, ms >= 0, ms <= elapsed + 80 { boundary = ms } else { boundary = nil }
     }
   }
+  /// Called synchronously before the microphone producer yields any of
+  /// this buffer. Capture cannot lag a queued network packet from this turn.
+  public func observeCaptured(_ buffer: UnsafeBufferPointer<Int16>) {
+    guard !buffer.isEmpty else { return }
+    lock.withLock {
+      capturedLocally = true
+      record(buffer)
+    }
+  }
+
+  /// Transport fallback for PCM streams without a local audio tap. The first
+  /// tap callback always precedes the first yield in the real microphone path.
   public func observe(_ data: Data) {
     lock.withLock {
-      data.withUnsafeBytes { raw in
-        let buffer = raw.bindMemory(to: Int16.self)
-        for i in stride(from: 0, to: buffer.count, by: 160) {
-          let to = min(i + 160, buffer.count)
-          sampleCount += to - i
-          let blockEnd = elapsed
-          detector.observe(UnsafeBufferPointer(rebasing: buffer[i..<to]), blockEnd: blockEnd)
-          if detector.end == blockEnd { times.append(blockEnd) }
-        }
-      }
-      if times.count > 1200 { times.removeFirst(times.count - 800) }
+      guard !capturedLocally else { return }
+      data.withUnsafeBytes { record($0.bindMemory(to: Int16.self)) }
     }
+  }
+
+  private func record(_ buffer: UnsafeBufferPointer<Int16>) {
+    for i in stride(from: 0, to: buffer.count, by: 160) {
+      let to = min(i + 160, buffer.count)
+      sampleCount += to - i
+      let blockEnd = elapsed
+      detector.observe(UnsafeBufferPointer(rebasing: buffer[i..<to]), blockEnd: blockEnd)
+      if detector.end == blockEnd { times.append(blockEnd) }
+    }
+    if times.count > 1200 { times.removeFirst(times.count - 800) }
   }
   public func ticket() -> Ticket? {
     lock.withLock {

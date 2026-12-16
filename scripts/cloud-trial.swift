@@ -28,12 +28,15 @@ struct TrialPlan: Decodable {
   var used = 0
   let limit: Int
   let config: PlannerConfig?
-  init(_ plan: TrialPlan, live: Bool) throws {
-    guard (1...100).contains(plan.limit), (1...9_600_000).contains(plan.maxBytes),
+  init(_ plan: TrialPlan, live: Bool, speechOnly: Bool) throws {
+    guard
+      speechOnly
+        ? (plan.limit == 0 && plan.key == nil && plan.base == nil) : (1...100).contains(plan.limit),
+      (1...9_600_000).contains(plan.maxBytes),
       (1...160).contains(plan.tests.count)
     else { throw Problem("invalid limits") }
     limit = plan.limit
-    if live {
+    if live && !speechOnly {
       guard let base = plan.base, let key = plan.key, let url = URL(string: base),
         url.scheme == "https", url.port == nil,
         url.host?.hasSuffix(".cn-beijing.maas.aliyuncs.com") == true,
@@ -52,7 +55,9 @@ struct TrialPlan: Decodable {
           !$0.name.isEmpty && $0.name.count <= 32 && $0.name != details.name
             && ["AXButton", "AXTab", "AXRadioButton", "AXTextField"].contains($0.role)
         }),
-        OverlapMode(rawValue: test.strategy) != nil, live == (test.mock == nil)
+        OverlapMode(rawValue: test.strategy) != nil,
+        !speechOnly || (test.strategy == "serial" && !test.views && !test.detail),
+        live == (test.mock == nil)
       else { throw Problem("bad fixture") }
       total += test.audio.count + 5120  // includes both release packets
     }
@@ -122,7 +127,7 @@ struct Timing: Encodable {
       try surface.call(Input(labels: test.labels, detail: test.detail)).status == "ready"
     else { throw Problem("bad fixture") }
     self.scene = controls(test.labels)
-    self.work = Overlap(mode, preferViews: test.views)
+    self.work = Overlap(mode, policy: test.views ? .selective : .classic)
     self.report = Timing(sha: test.sha, last: voiced)
   }
   var operation: Overlap.Operation {
@@ -148,6 +153,18 @@ struct Timing: Encodable {
     guard report.final == nil else { return }
     report.final = Latency.now() - origin
     report.text = text
+    if quota.limit == 0 {
+      // Deliver the transcript as soon as the production ASR confirms it.
+      // The local selector can work during socket shutdown. No model URL,
+      // model credential or application actuator exists on this path.
+      report.status = "asr_only"
+      let event = try? SpeechWire.encode([
+        "event": "transcript", "origin": origin, "at": report.final!, "text": text,
+      ])
+      print(event ?? "{}")
+      fflush(stdout)
+      return
+    }
     defer { work.cancel() }
     do {
       guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -272,14 +289,15 @@ struct Timing: Encodable {
       return
     }
     guard CommandLine.arguments.count == 2,
-      ["--cloud", "--smoke"].contains(CommandLine.arguments[1]),
+      ["--cloud", "--smoke", "--asr-only", "--asr-smoke"].contains(CommandLine.arguments[1]),
       let line = readLine()
     else { exit(2) }
-    let live = CommandLine.arguments[1] == "--cloud"
+    let live = ["--cloud", "--asr-only"].contains(CommandLine.arguments[1])
+    let speechOnly = CommandLine.arguments[1].hasPrefix("--asr-")
     let app = CloudTrial()
     do {
       app.plan = try JSONDecoder().decode(TrialPlan.self, from: Data(line.utf8))
-      app.allowance = try Allowance(app.plan, live: live)
+      app.allowance = try Allowance(app.plan, live: live, speechOnly: speechOnly)
     } catch { exit(3) }
     NSApplication.shared.delegate = app
     NSApp.setActivationPolicy(live ? .accessory : .prohibited)
@@ -287,7 +305,7 @@ struct Timing: Encodable {
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !started }
   func applicationDidFinishLaunching(_ notification: Notification) {
-    guard allowance.config != nil else {
+    guard allowance.config != nil || CommandLine.arguments[1] == "--asr-only" else {
       start(nil)
       return
     }
@@ -322,8 +340,26 @@ struct Timing: Encodable {
       do {
         let child = try Child()
         do {
+          if allowance.limit == 0 {
+            print("{\"event\":\"ready\"}")
+            fflush(stdout)
+          }
           for test in plan.tests {
+            if allowance.limit == 0 {
+              while true {
+                guard let input = readLine() else {
+                  child.close()
+                  exit(0)
+                }
+                if input == "go" { break }
+                try emit(Output(status: "pong"))
+              }
+            }
             let runner = try Playback(test, allowance, child)
+            if allowance.limit == 0 {
+              print("{\"event\":\"playing\"}")
+              fflush(stdout)
+            }
             let result = await runner.run(speechKey: key)
             var bytes = try JSONEncoder().encode(result)
             bytes.append(10)

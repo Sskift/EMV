@@ -110,6 +110,8 @@ expectError(try PlannerWire.decode("T", targets: [], userText: "输入“1”和
 try await checkOverlap()
 try await checkBranches()
 try await checkViews()
+checkPrivacyFilters()
+try await checkAnticipation()
 try await checkFence()
 checkHistory()
 print("PASS \(passed) assertions")

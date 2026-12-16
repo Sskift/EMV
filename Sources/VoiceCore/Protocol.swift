@@ -92,13 +92,29 @@ public enum PlannerWire {
   public static func useSelection(text: String, targets: [Target], history: [String]) -> Bool {
     guard history.isEmpty, !targets.isEmpty, text.count <= 42, Router.quotedInput(text) == nil
     else { return false }
-    let t = text.lowercased()
-    return ![
-      "然后", "接着", "随后", "再", "并", "之后", "滚", "滑动", "翻页", "返回", "放大", "缩小", "标签页", "查找", "输入", "键入",
-      "键盘", "，再", ";", "；", " and ", "then", "scroll", "type ", "tab ", "page ", "shortcut", "zoom",
-      "copy", "select all",
-    ].contains { t.contains($0) }
+    var t = text.lowercased()
+    // Only the routing test ignores the operation word in a font-size
+    // expression, never the prompt or the equality check. General zoom
+    // requests and compounds still use the full planner.
+    if t.contains("放大") || t.contains("缩小"),
+      targets.contains(where: {
+        ["增大字号", "增大字体", "增大文字", "increasefontsize"].contains($0.token) && Branches.allowed($0)
+      }),
+      targets.contains(where: {
+        ["减小字号", "减小字体", "减小文字", "decreasefontsize"].contains($0.token) && Branches.allowed($0)
+      }),
+      let ending = ["字号", "字体", "文字"].flatMap({ [$0 + "放大一点", $0 + "缩小一点"] }).first(
+        where: t.hasSuffix)
+    {
+      t.removeLast(ending.count)
+    }
+    return !complex.found(in: t)
   }
+  private static let complex = Literals([
+    "然后", "接着", "随后", "再", "并", "之后", "滚", "滑动", "翻页", "返回", "放大", "缩小", "标签页", "查找", "输入", "键入",
+    "键盘", "，再", ";", "；", " and ", "then", "scroll", "type ", "tab ", "page ", "shortcut", "zoom",
+    "copy", "select all",
+  ])
   public static func request(
     _ config: PlannerConfig, text: String, app: String, targets: [Target], history: [String] = [],
     thinkingOff: Bool = true, alternatives: [String] = [], groups: [[String]] = []

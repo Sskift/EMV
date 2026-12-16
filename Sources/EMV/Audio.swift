@@ -8,7 +8,9 @@ final class Microphone {
   private var output: PCMStream.Continuation?
   private var active = false
   var isActive: Bool { active }
-  func open(meter: @escaping @Sendable (Float, Double?) -> Void) throws -> PCMStream {
+  func open(fence: CorrectionFence? = nil, meter: @escaping @Sendable (Float, Double?) -> Void)
+    throws -> PCMStream
+  {
     guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
       throw Problem("麦克风未授权。请在 EMV 面板点麦克风按钮")
     }
@@ -21,7 +23,7 @@ final class Microphone {
     else { throw Problem("没有可用的麦克风") }
     let (stream, continuation) = PCMStream.makeStream(bufferingPolicy: .bufferingOldest(300))
     output = continuation
-    let split = Packetizer(converter, target, continuation, meter)
+    let split = Packetizer(converter, target, continuation, fence, meter)
     node.installTap(
       onBus: 0, bufferSize: AVAudioFrameCount(source.sampleRate * 0.02), format: source
     ) { input, when in
@@ -54,14 +56,16 @@ private final class Packetizer: @unchecked Sendable {
   let format: AVAudioFormat
   let stream: PCMStream.Continuation
   let meter: @Sendable (Float, Double?) -> Void
+  private let fence: CorrectionFence?
   private var tail = VoiceTail()
   init(
     _ converter: AVAudioConverter, _ format: AVAudioFormat, _ stream: PCMStream.Continuation,
-    _ meter: @escaping @Sendable (Float, Double?) -> Void
+    _ fence: CorrectionFence?, _ meter: @escaping @Sendable (Float, Double?) -> Void
   ) {
     self.converter = converter
     self.format = format
     self.stream = stream
+    self.fence = fence
     self.meter = meter
   }
   func write(_ input: AVAudioPCMBuffer, when: AVAudioTime) {
@@ -94,7 +98,11 @@ private final class Packetizer: @unchecked Sendable {
     let n = Int(out.frameLength)
     var peak: Float = 0
     for i in stride(from: 0, to: n, by: 8) { peak = max(peak, abs(Float(data[i])) / 32768) }
-    tail.observe(UnsafeBufferPointer(start: data, count: n), blockEnd: blockEnd)
+    let pcm = UnsafeBufferPointer(start: data, count: n)
+    // Observe before yielding. A slow WebSocket writer cannot conceal a
+    // correction that is already in the microphone buffer.
+    fence?.observeCaptured(pcm)
+    tail.observe(pcm, blockEnd: blockEnd)
     meter(peak, tail.end)
     for start in stride(from: 0, to: n, by: SpeechWire.packetBytes / 2) {
       let d = Data(

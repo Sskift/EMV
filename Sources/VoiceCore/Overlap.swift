@@ -5,6 +5,13 @@ public enum OverlapMode: String, CaseIterable, Sendable {
   case serial, exact, predict
 }
 
+/// Different schedules are explicit so a timing audit can replay the
+/// previous version while using the same proposal checks. The application
+/// selects the current policy. None can execute on partial text.
+public enum DraftPolicy: Sendable {
+  case classic, views, selective
+}
+
 public enum ProposalSource: String, Sendable {
   case final, exact, phrases, alternatives, quantity, branches
 }
@@ -24,15 +31,15 @@ public enum Spoken {
       !s.contains(where: { "!?？！；;：:“”\"‘’「」@<>".contains($0) }),
       !Router.requiresApproval(s)
     else { return false }
-    let lower = s.lowercased()
-    return ![
-      "输入", "键入", "填写", "粘贴", "打字", "听写", "发送", "回复", "密码", "密钥", "验证码", "口令", "剪贴板",
-      "然后", "接着", "随后", "不对", "不要", "先别", "取消", "算了", "不必", "停下", "先停", "别点", "停止",
-      "type ", "type:", "write ", "paste", "dictate", "password", "secret", "bearer", "token",
-      "cancel", "stop", "don't", "do not",
-    ].contains(where: { lower.contains($0) })
-      && s.range(of: "[0-9]{4,}|[A-Za-z0-9_-]{24,}", options: .regularExpression) == nil
+    return !blocked.found(in: s.lowercased()) && !ScreenText.credentialLike(s, digits: 4, token: 24)
   }
+
+  private static let blocked = Literals([
+    "输入", "键入", "填写", "粘贴", "打字", "听写", "发送", "回复", "密码", "密钥", "验证码", "口令", "剪贴板",
+    "然后", "接着", "随后", "不对", "不要", "先别", "取消", "算了", "不必", "停下", "先停", "别点", "停止",
+    "type ", "type:", "write ", "paste", "dictate", "password", "secret", "bearer", "token",
+    "cancel", "stop", "don't", "do not",
+  ])
 }
 
 /// Only completed *wording* is remembered. No action, model response, audio,
@@ -176,7 +183,7 @@ public struct PlanTimes: Sendable {
     var heldRevision: String?
   }
   private var draft: Draft?
-  private let preferViews: Bool
+  private let policy: DraftPolicy
   // A no-I/O placeholder prevents the following partials from spinning up
   // a new request for another spelling of the same local filter.
   private var coveredView: Proposal?
@@ -186,9 +193,9 @@ public struct PlanTimes: Sendable {
   public private(set) var launches = 0
   public private(set) var source = ProposalSource.final
   public private(set) var recovered = false
-  public init(_ mode: OverlapMode, preferViews: Bool = false) {
+  public init(_ mode: OverlapMode, policy: DraftPolicy = .classic) {
     self.mode = mode
-    self.preferViews = preferViews
+    self.policy = policy
   }
   public func discard() {
     coveredView = nil
@@ -205,8 +212,11 @@ public struct PlanTimes: Sendable {
     finalJob?.cancel()
     finalJob = nil
   }
+  /// The optional finishing flag is used only by the offline key-up study.
+  /// Production waits for meaningful endings while the transcript drains.
   public func offer(
-    _ partial: String, targets: [Target], predicted: String?, operation: @escaping Operation
+    _ partial: String, targets: [Target], predicted: String?, finishing: Bool = false,
+    operation: @escaping Operation
   ) {
     guard !closed, mode != .serial else { return }
     let s = Spoken.key(partial)
@@ -239,22 +249,38 @@ public struct PlanTimes: Sendable {
       PlannerWire.useSelection(text: predicted, targets: targets, history: [])
     {
       p = Proposal(text: predicted, source: .phrases)
+    } else if mode == .predict, policy == .selective,
+      let extensionPlan = Anticipation.continuation(s, in: targets)
+    {
+      p = extensionPlan
     } else if mode == .predict, let forecast = Branches.proposal(s, targets: targets) {
-      p = forecast
+      p = policy == .selective ? Anticipation.enrich(forecast, in: targets) : forecast
     } else if mode == .predict, let next = Endings.quantity(s), Spoken.eligible(next) {
       p = Proposal(text: next, source: .quantity)
     } else {
+      let suffixes =
+        mode == .predict && policy == .selective ? Anticipation.variants(s, in: targets) : []
       let variants =
         mode == .predict
-        ? Endings.variants(s, targets: targets).filter {
+        ? (suffixes.isEmpty ? Endings.variants(s, targets: targets) : suffixes).filter {
           Spoken.eligible($0) && PlannerWire.useSelection(text: $0, targets: targets, history: [])
         } : []
       // Empty predicates steal the budget from the informative last syllable.
       guard !variants.isEmpty || (s.count >= 4 && !Self.incomplete(s)) else { return }
+      if policy == .selective, mode == .predict, suffixes.isEmpty {
+        if ViewIntent.deferDraft(s, in: targets) || !Anticipation.plausibleNoun(s, in: targets) {
+          return
+        }
+        if variants.isEmpty && !Anticipation.enough(s, for: targets)
+          && !(finishing && Anticipation.canFinish(s))
+        {
+          return
+        }
+      }
       p = Proposal(
         text: s, alternatives: variants, source: variants.isEmpty ? .exact : .alternatives)
     }
-    if preferViews && ViewIntent.covers(p, in: targets) {
+    if policy != .classic && ViewIntent.covers(p, in: targets) {
       coveredView = p
       skippedViews += 1
       return

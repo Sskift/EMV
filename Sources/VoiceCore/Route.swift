@@ -32,12 +32,41 @@ public enum Shortcut: String, CaseIterable, Sendable {
   }
 }
 
+/// Compile fixed literal lists once. Never interpolate window labels or
+/// transcripts into the expression. Preserve Swift's canonical matching for
+/// non-basic scalars, including combinations and decomposed accents.
+struct Literals: Sendable {
+  private let terms: [String]
+  private let expression: NSRegularExpression
+  init(_ terms: [String]) {
+    precondition(!terms.isEmpty && terms.allSatisfy { !$0.isEmpty })
+    self.terms = terms
+    let pattern = terms.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
+    expression = try! NSRegularExpression(pattern: pattern)
+  }
+  static func basic(_ value: String) -> Bool {
+    value.unicodeScalars.allSatisfy {
+      $0.value < 128 || (0x4e00...0x9fff).contains($0.value)
+        || (0x3000...0x3029).contains($0.value) || (0x3030...0x303f).contains($0.value)
+        || (0xff01...0xff5e).contains($0.value)
+    }
+  }
+  func found(in value: String) -> Bool {
+    if !Self.basic(value) {
+      return terms.contains { value.contains($0) }
+    }
+    return expression.firstMatch(in: value, range: NSRange(location: 0, length: value.utf16.count))
+      != nil
+  }
+}
+
 public struct Target: Equatable, Sendable {
   public let id: Int
   public let name: String
   public let role: String
   public let frame: CGRect
   public let token: String
+  let sensitiveName: Bool
   public var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
   public init(_ id: Int, _ name: String, _ role: String, _ frame: CGRect) {
     self.id = id
@@ -45,6 +74,7 @@ public struct Target: Equatable, Sendable {
     self.role = role
     self.frame = frame
     token = Router.token(name)
+    sensitiveName = Router.approval.found(in: token)
   }
 }
 
@@ -116,6 +146,7 @@ public enum Router {
   }
   /// A remote model may select the insert operation, never generate keystrokes.
   public static func quotedInput(_ s: String) -> String? {
+    guard s.contains("\"") || s.contains("“") || s.contains("”") else { return nil }
     let normalized = s.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(
       of: "”", with: "\"")
     let chunks = normalized.components(separatedBy: "\"")
@@ -275,15 +306,15 @@ public enum Router {
     ].contains(t.token)
   }
   public static func requiresApproval(_ label: String) -> Bool {
-    let t = token(label)
-    return [
-      "发送", "发出", "发布", "提交", "确认", "支付", "购买", "转账", "清空", "删除", "移除", "卸载", "同意", "授权", "许可",
-      "允许", "安装", "下载", "共享", "分享", "登录", "退出", "关机", "重启", "保存", "覆盖", "订阅", "下单", "上传", "结算",
-      "send", "publish", "post", "submit", "confirm", "buy", "order", "pay", "transfer", "delete",
-      "remove", "trash", "erase", "allow", "grant", "agree", "subscribe", "install", "share",
-      "upload", "save", "purchase", "checkout", "signout", "logout", "close", "关闭",
-    ].contains { t.contains($0) }
+    approval.found(in: token(label))
   }
+  fileprivate static let approval = Literals([
+    "发送", "发出", "发布", "提交", "确认", "支付", "购买", "转账", "清空", "删除", "移除", "卸载", "同意", "授权", "许可",
+    "允许", "安装", "下载", "共享", "分享", "登录", "退出", "关机", "重启", "保存", "覆盖", "订阅", "下单", "上传", "结算",
+    "send", "publish", "post", "submit", "confirm", "buy", "order", "pay", "transfer", "delete",
+    "remove", "trash", "erase", "allow", "grant", "agree", "subscribe", "install", "share",
+    "upload", "save", "purchase", "checkout", "signout", "logout", "close", "关闭",
+  ])
 }
 
 public struct Latency {

@@ -102,13 +102,7 @@ enum Desktop {
     frame(read(e, "AXPosition"), read(e, "AXSize"))
   }
   static func privateName(_ name: String) -> Bool {
-    let t = name.lowercased()
-    return name.count > 120 || name.contains("@") || name.contains("://")
-      || [
-        "密码", "验证码", "口令", "密钥", "password", "secret", "sk-", "api key", "apikey", "bearer ",
-        "passcode",
-      ].contains { t.contains($0) }
-      || name.range(of: "[a-zA-Z0-9_-]{28,}|[0-9]{8,}", options: .regularExpression) != nil
+    ScreenText.isPrivate(name)
   }
 
   static let fields = [

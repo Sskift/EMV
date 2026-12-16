@@ -170,6 +170,21 @@ public enum ViewIntent {
     return .click(item.id)
   }
 
+  /// A likely local view need not consume a speculative slot. Removing a
+  /// transient comma or dangling 的 is only used to decide to WAIT, never to
+  /// select a target or to accept a prediction. The final is always reparsed.
+  static func deferDraft(_ raw: String, in targets: [Target]) -> Bool {
+    var s = raw.filter { !"，,".contains($0) }
+    if s.hasSuffix("的") { s.removeLast() }
+    if (try? resolve(s, in: targets)) != nil { return true }
+    if let p = predicate(s), !p.tab,
+      filters.keys.contains(where: { $0.hasPrefix(p.word) && $0 != p.word })
+    {
+      return true
+    }
+    return false
+  }
+
   /// Skip speculative network work only when ALL proposed completions are
   /// already local. These comparisons cannot authorize an action. The final
   /// transcript must resolve independently against the current controls.

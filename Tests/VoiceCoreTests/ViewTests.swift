@@ -74,7 +74,7 @@ import VoiceCore
   no(review(.point(1), true, false))
   no(review(.click(1), false, false))
   // Skipping a request never seeds a reusable action or spends a draft slot.
-  let work = Overlap(.predict, preferViews: true)
+  let work = Overlap(.predict, policy: .selective)
   var calls = [Proposal]()
   let model: Overlap.Operation = { p in
     calls.append(p)
@@ -90,7 +90,7 @@ import VoiceCore
   equal(calls.count, 1)
   equal(calls[0].source, .final)
   equal(calls[0].text, "只看没做完的重要事项")
-  let another = Overlap(.predict, preferViews: true)
+  let another = Overlap(.predict, policy: .selective)
   another.offer("列出", targets: labels, predicted: nil, operation: model)
   equal(another.launches, 0)
   another.discard()
@@ -106,7 +106,7 @@ import VoiceCore
       choices: p.groups.isEmpty ? [] : [Step(.click(2)), Step(.click(4)), Step(.click(6))])
   }
   func staged(_ words: [String]) -> Overlap {
-    let staging = Overlap(.predict, preferViews: true)
+    let staging = Overlap(.predict, policy: .selective)
     for word in words { staging.offer(word, targets: count, predicted: nil, operation: choice) }
     return staging
   }
