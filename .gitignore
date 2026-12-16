@@ -1,0 +1,15 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+dist/
+.env*
+*.local
+*.secret
+*.key
+*.wav
+*.pcm
+*.m4a
+*.trace
+*.jsonl
+*.log
