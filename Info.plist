@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>EMV</string>
+<key>CFBundleDisplayName</key><string>EMV</string>
+<key>CFBundleName</key><string>EMV</string>
+<key>CFBundleIdentifier</key><string>io.github.sskift.EMV</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>仅在你启动聆听或按住快捷键时，把语音发送到豆包流式语音识别。</string>
+<key>NSAccessibilityUsageDescription</key><string>识别前台控件、执行已授权的操作，并在你接管键鼠时停止。</string>
+<key>CFBundleIconFile</key><string>EMV</string>
+</dict></plist>

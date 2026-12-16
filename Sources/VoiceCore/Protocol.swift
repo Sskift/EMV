@@ -93,7 +93,11 @@ public enum PlannerWire {
       "model": config.model, "stream": true, "max_tokens": 48,
       "messages": [["role": "system", "content": prompt], ["role": "user", "content": context]],
     ]
-    if thinkingOff { body["thinking"] = ["type": "disabled"] }
+    if thinkingOff {
+      if config.endpoint.host?.hasSuffix(".maas.aliyuncs.com") == true {
+        body["enable_thinking"] = false
+      } else { body["thinking"] = ["type": "disabled"] }
+    }
     var req = URLRequest(url: config.endpoint, timeoutInterval: 8)
     req.httpMethod = "POST"
     req.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")

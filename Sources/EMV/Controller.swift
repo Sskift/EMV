@@ -1,0 +1,478 @@
+import AppKit
+import SwiftUI
+import AVFoundation
+import VoiceCore
+
+struct Measurements {
+    var asr:Double?
+    var plan:Double?
+    var pointer:Double?
+    var dispatched:Double?
+    var draw:Double?
+    var path:String = "等待指令"
+    var origin = Latency.now()
+    var total:Double? {dispatched.map{$0+(asr ?? 0)}}
+}
+@MainActor final class Control:ObservableObject {
+    @Published var message = "在下方输入指令，或按住快捷键说话"
+    @Published var listening = false
+    @Published var live = false
+    @Published var working = false
+    @Published var meter:Float = 0
+    @Published var canDrive = false
+    @Published var hasASR = false
+    @Published var hasLLM = false
+    @Published var trusted = AXIsProcessTrusted()
+    @Published var micGranted = AVCaptureDevice.authorizationStatus(for:.audio) == .authorized
+    @Published var showSettings = false
+    @Published var base = UserDefaults.standard.string(forKey:"base") ?? ""
+    @Published var model = UserDefaults.standard.string(forKey:"model") ?? "deepseek-v4.1-flash-1214"
+    @Published var shareLabels = UserDefaults.standard.bool(forKey:"shareLabels") {
+        didSet {UserDefaults.standard.set(shareLabels,forKey:"shareLabels");cancelPlanning()}
+    }
+    @Published var silence = UserDefaults.standard.integer(forKey:"silence") > 0 ? UserDefaults.standard.integer(forKey:"silence") : 320 {
+        didSet { UserDefaults.standard.set(silence,forKey:"silence") }
+    }
+    @Published var spec = UserDefaults.standard.bool(forKey:"spec") {
+        didSet { UserDefaults.standard.set(spec,forKey:"spec");cancelPlanning() }
+    }
+    @Published var transcript = ""
+    @Published var metric = Measurements()
+    @Published var labCount = 0
+    @Published var labText = ""
+    @Published var labButton = ""
+    @Published var hotkeyOK = true
+    @Published var problem = false
+    let overlay = Overlay()
+    let mic = Microphone()
+    var labButtons:[Int:NSButton] = [:]
+    var mainWindow:NSWindow?
+    var statusChanged:(()->Void)?
+    var busy:Bool { listening || working || speechTask != nil || awaiting != nil }
+    private var speechKey="",planner:PlannerConfig?
+    private var session=UUID()
+    private var utterance=UUID()
+    private var command=UUID()
+    private var speechTask:Task<Void,Never>?
+    private var speechLimit:Task<Void,Never>?
+    private var motionTask:Task<Void,Never>?
+    private var observation:Task<Scene,Never>?
+    private var prefetch:Task<Step,Error>?
+    private var hypothesis:String?
+    private var version:String?
+    private var prefetchUsed=false
+    private var initial:Scene?
+    private var numbered:Scene?
+    private var labelClock:Double = 0
+    private var end:Double?
+    private var approvalPanel:NSPanel?
+    private var awaiting:CheckedContinuation<Bool,Never>?
+    private var approvalTimeout:Task<Void,Never>?
+    private var invalidated=false
+    var awaitingApproval:Bool {awaiting != nil}
+    var isLab:Bool {initial?.pid == ProcessInfo.processInfo.processIdentifier}
+    func refresh() {
+        micGranted = AVCaptureDevice.authorizationStatus(for:.audio) == .authorized
+        trusted = AXIsProcessTrusted()
+        if !trusted {canDrive=false}
+    }
+    func readKeys() {
+        do {
+            speechKey = try Vault.get(Vault.asr)
+            hasASR = !speechKey.isEmpty
+            planner=nil;hasLLM=false
+            if !base.isEmpty {
+                let k = try Vault.get(Vault.modelAccount(base))
+                if !k.isEmpty {planner=try PlannerConfig(base:base,model:model,key:k);hasLLM=true}
+            }
+        } catch { fail(error) }
+    }
+    func save(_ asr:String,_ llm:String) {
+        stop(silent:true)
+        do {
+            let url = base.trimmingCharacters(in:.whitespacesAndNewlines)
+            let name = model.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !asr.isEmpty {try Vault.put(asr,for:Vault.asr);speechKey=try Vault.get(Vault.asr);hasASR = !speechKey.isEmpty}
+            if !llm.isEmpty || !url.isEmpty {
+                _ = try PlannerConfig(base:url,model:name,key:llm.isEmpty ? "check" : llm)
+                if !llm.isEmpty { try Vault.put(llm,for:Vault.modelAccount(url)) }
+            }
+            base=url;model=name
+            UserDefaults.standard.set(url,forKey:"base")
+            UserDefaults.standard.set(name,forKey:"model")
+            readKeys()
+            if !url.isEmpty && !hasLLM {throw Problem("该地址尚未保存推理 Key")}
+            message = "配置已保存到本机";problem=false
+        } catch { fail(error) }
+    }
+    func fail(_ error:Error) {
+        if error is CancellationError {return}
+        let note = (error as? Problem)?.errorDescription ?? "请求中断（\((error as NSError).code)），检查网络或权限"
+        message=note;problem=true
+        overlay.say("未执行",note)
+    }
+    func labScene() -> Scene {
+        var scene=Scene(pid:ProcessInfo.processInfo.processIdentifier,app:"EMV 练习区",bundle:Vault.service)
+        for key in labButtons.keys.sorted() {
+            guard let button=labButtons[key],let w=button.window else {continue}
+            let r=w.convertToScreen(button.convert(button.bounds,to:nil))
+            let p=CGPoint(x:r.minX,y:r.maxY).flipped
+            scene.targets.append(Target(key,button.title,"AXButton",CGRect(origin:p,size:r.size)))
+        }
+        scene.rect=mainWindow?.frame ?? .zero
+        return scene
+    }
+    func laboratory(_ id:Int) {
+        guard let button=labButtons[id] else {return}
+        labButton=button.title
+        if id==1 {labCount += 1}
+        if id==2 {labCount = max(0,labCount-1)}
+        if id==3 {labCount=0;labText=""}
+    }
+    private func prepare(_ lab:Bool) {
+        invalidateCommand()
+        utterance=UUID()
+        invalidated=false
+        end=nil;prefetchUsed=false;problem=false
+        initial = lab ? labScene() : NSWorkspace.shared.frontmostApplication.map(Scene.front)
+        if isLab {initial=labScene()}
+        observation?.cancel()
+        observation=nil
+        if let front=initial, !isLab, trusted {
+            observation=Task.detached(priority:.userInitiated) {Desktop.scan(front)}
+        }
+    }
+    func typed(_ text:String,lab:Bool=true,forcePlanner:Bool=false) {
+        stop(silent:true,clearNumbers:false)
+        refresh()
+        prepare(lab)
+        submit(text,forcePlanner:forcePlanner)
+    }
+    func start(live handsFree:Bool) {
+        stop(silent:true,clearNumbers:false)
+        refresh()
+        guard hasASR else {showSettings=true;fail(Problem("请在模型设置里保存豆包语音 Key"));return}
+        guard !(showSettings && NSApp.isActive) else {fail(Problem("请先离开模型设置页面"));return}
+        let token=UUID();session=token
+        prepare(false)
+        let voice=speechKey
+        listening=true;live=handsFree;transcript=""
+        message="正在打开麦克风";statusChanged?()
+        speechTask=Task {
+            do {
+                let granted=await Microphone.authorization()
+                guard session==token, listening, !Task.isCancelled else {return}
+                guard granted else {throw Problem("请允许 EMV 使用麦克风")}
+                micGranted=true
+                let audio=try mic.open { [weak self] value in
+                    Task { @MainActor in
+                        guard self?.session == token else {return}
+                        self?.meter = min(1,value*3)
+                    }
+                }
+                message = handsFree ? "连续聆听 · 再按快捷键停止" : "正在听 · 松开提交"
+                overlay.say(handsFree ? "连续" : "聆听",message,hold:true)
+                speechLimit=Task { [weak self] in
+                    try? await Task.sleep(for:.seconds(handsFree ? 180 : 35))
+                    guard !Task.isCancelled, self?.session==token else {return}
+                    if handsFree {self?.stop()} else {self?.release()}
+                }
+                try await Network.transcribe(key:voice,audio:audio,silence:handsFree ? silence : nil) { [weak self] event in
+                    await self?.receive(event,token:token)
+                }
+                if token==session && transcript.isEmpty && !working {throw Problem("没有听清，请再试一次")}
+            } catch {
+                guard session==token, !Task.isCancelled else {return}
+                invalidateCommand()
+                fail(error)
+            }
+            if token==session {finishSpeech()}
+        }
+    }
+    private func finishSpeech() {
+        mic.stop();meter=0;listening=false;live=false
+        speechLimit?.cancel();speechLimit=nil
+        speechTask=nil;statusChanged?()
+    }
+    func release() {
+        guard listening && !live else {return}
+        end=Latency.now()
+        if !mic.isActive {stop();return}
+        mic.stop();meter=0;listening=false
+        message="正在收尾";statusChanged?()
+    }
+    private func receive(_ event:SpeechEvent,token:UUID) {
+        guard token==session else {return}
+        switch event {
+        case .began:
+            if live { prepare(false);transcript="" }
+        case .ended: end=Latency.now()
+        case .partial(let s):
+            guard !invalidated else {return}
+            transcript=s
+            overlay.say("聆听",s,hold:true)
+            if (try? Router.route(s)) == .stop { stop();return }
+            draft(s)
+        case .final(let s):
+            guard !invalidated else {return}
+            submit(s)
+        default:break
+        }
+    }
+    private func cancelPlanning() {
+        prefetch?.cancel();prefetch=nil;hypothesis=nil;version=nil
+    }
+    func invalidateCommand() {
+        command=UUID()
+        motionTask?.cancel();motionTask=nil;working=false
+        cancelPlanning()
+        resolve(false)
+        overlay.clearDraft()
+    }
+    func stop(silent:Bool=false,clearNumbers:Bool=true) {
+        session=UUID();speechTask?.cancel();finishSpeech()
+        observation?.cancel();observation=nil
+        invalidated=true;invalidateCommand()
+        if clearNumbers {numbered=nil;overlay.clear()}
+        if !silent {message="已停止";problem=false;overlay.say("EMV",message)}
+    }
+    func takeover() {
+        if working || awaitingApproval {stop()}
+    }
+    func numbers() {
+        stop(silent:true)
+        refresh();prepare(false)
+        let id=command
+        motionTask=Task {
+            guard let scene = await observation?.value ?? initial,command==id else {return}
+            if scene.targets.isEmpty {fail(Problem("当前没有可编号的控件，请检查辅助功能权限"));return}
+            showNumbers(scene)
+        }
+    }
+    private func showNumbers(_ scene:Scene){
+        numbered=scene;labelClock=Latency.now()
+        overlay.number(scene.targets);message="请说「点击 2 号」"
+        overlay.say("编号","\(scene.targets.count) 个控件 · 10 秒内说出编号")
+    }
+    private func draft(_ text:String) {
+        guard let context=initial else {return}
+        if hypothesis==text {return}
+        cancelPlanning();hypothesis=text
+        let turn=utterance
+        let current=observation
+        let started = Latency.now()
+        Task {
+            let scene=await current?.value ?? context
+            guard turn==utterance, hypothesis==text,!invalidated,!working else {return}
+            if let a=try? Router.route(text,in:scene.targets) {
+                if let id=a.id,let t=scene.targets.first(where:{$0.id==id}) {
+                    overlay.move(to:t.center,draft:true)
+                } else {overlay.clearDraft()}
+                return
+            }
+            overlay.clearDraft()
+            guard spec, !prefetchUsed, text.count>=5, !Desktop.privateName(text), let planner,
+                shareLabels || isLab else {return}
+            try? await Task.sleep(for:.milliseconds(170))
+            guard turn==utterance, hypothesis==text,!invalidated,!working,!prefetchUsed,
+                  Latency.now()-started<650 else {return}
+            prefetchUsed=true;version=scene.fingerprint
+            prefetch=Task {
+                try await Network.plan(planner,text:text,app:scene.app,targets:scene.targets)
+            }
+        }
+    }
+    private func submit(_ raw:String,forcePlanner:Bool=false) {
+        let origin=Latency.now()
+        let text=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty else {cancelPlanning();overlay.clearDraft();return}
+        if (try? Router.route(text)) == .stop {stop();return}
+        guard let ctx=initial else {fail(Problem("没有活动应用"));return}
+        if working {invalidateCommand()}
+        let id=UUID();command=id
+        working=true;problem=false;transcript=text
+        metric=Measurements(asr:end.map{max(0,origin-$0)},origin:origin)
+        end=nil
+        let partial = (hypothesis == text) ? prefetch:nil
+        let signature=version
+        if partial==nil {cancelPlanning()}
+        hypothesis=nil
+        let lab=isLab,drive=canDrive && !isLab
+        let current=observation
+        motionTask=Task {
+            defer {
+                if command==id {working=false;cancelPlanning();statusChanged?()}
+            }
+            do {
+                let fast = forcePlanner ? nil : try Router.route(text)
+                var scene=ctx
+                if fast == nil {
+                    if let n=numbered, Latency.now()-labelClock<10000,n.pid==ctx.pid,
+                       let q=Router.query(text),Int(q.label.replacingOccurrences(of:"号",with:"")) != nil {
+                        scene=n
+                    } else {
+                        scene=await current?.value ?? ctx
+                        if !lab && trusted && Latency.now()-scene.captured > 1800 {
+                            scene=await fresh(ctx)
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                if ["显示编号","显示数字","编号","shownumbers"].contains(Router.token(text)) {
+                    guard !scene.targets.isEmpty else {throw Problem("没有可编号的可访问控件")}
+                    showNumbers(scene);return
+                }
+                overlay.clearLabels();numbered=nil
+                var local=fast
+                if local==nil && !forcePlanner {local=try Router.route(text,in:scene.targets)}
+                if local==nil && !forcePlanner {local=appRequest(text)}
+                var history=[String]()
+                var previous:String?
+                for index in 0..<5 {
+                    try Task.checkCancellation()
+                    guard command==id else {return}
+                    let step:Step,remote:Bool
+                    if let local { step=Step(local);remote=false }
+                    else {
+                        guard !Desktop.privateName(text) else {throw Problem("可能含私密内容，已阻止发送到推理服务")}
+                        guard let planner else {throw Problem("本机未匹配指令，请检查目标或配置 DeepSeek")}
+                        guard lab || shareLabels else {throw Problem("请在模型设置允许发送可见控件名称")}
+                        if !lab {try scene.checked()}
+                        let start=Latency.now()
+                        message="DeepSeek 正在定位控件"
+                        overlay.say("推理",message,hold:true)
+                        if index==0,let partial,signature==scene.fingerprint {
+                            step=try await partial.value
+                        } else {
+                            prefetch?.cancel()
+                            step=try await Network.plan(planner,text:text,app:scene.app,targets:scene.targets,history:history)
+                        }
+                        if index==0 {metric.plan=Latency.now()-start}
+                        remote=true
+                    }
+                    guard !Task.isCancelled,command==id else {return}
+                    guard let action=step.action else {
+                        message="规划结束";overlay.say("EMV",message);return
+                    }
+                    let label=action.title(scene.targets)
+                    guard previous != label else {throw Problem("模型重复上一步，已暂停")}
+                    previous=label
+                    try await perform(action,scene:scene,lab:lab,drive:drive,remote:remote,id:id)
+                    history.append(label)
+                    guard step.more,drive || lab else {return}
+                    if index==4 {throw Problem("已达到单次 5 步上限")}
+                    if lab {scene=labScene()}
+                    else {
+                        let old=scene.fingerprint
+                        for delay in [25,65,130] {
+                            try await Task.sleep(for:.milliseconds(delay))
+                            try scene.checked()
+                            scene=await fresh(ctx)
+                            if scene.fingerprint != old {break}
+                        }
+                    }
+                }
+            } catch {
+                if command==id && !Task.isCancelled {fail(error)}
+            }
+        }
+    }
+    private func fresh(_ scene:Scene) async -> Scene {
+        let job = Task.detached(priority:.userInitiated){Desktop.scan(scene)}
+        return await withTaskCancellationHandler {await job.value} onCancel:{job.cancel()}
+    }
+    private func appRequest(_ text:String)->Action? {
+        let s=Router.token(text)
+        let apps=["访达":"com.apple.finder","finder":"com.apple.finder","谷歌浏览器":"com.google.Chrome","chrome":"com.google.Chrome","safari":"com.apple.Safari","备忘录":"com.apple.Notes","计算器":"com.apple.calculator","文本编辑":"com.apple.TextEdit","日历":"com.apple.iCal","设置":"com.apple.systempreferences","系统设置":"com.apple.systempreferences","微信":"com.tencent.xinWeChat","飞书":"com.electron.lark"]
+        for prefix in ["打开","启动","切换到","open"] where s.hasPrefix(prefix) {
+            let app=String(s.dropFirst(prefix.count))
+            if let bundle=apps[app] {return .open(bundle)}
+        }
+        return nil
+    }
+    private func perform(_ action:Action,scene:Scene,lab:Bool,drive:Bool,remote:Bool,id:UUID) async throws {
+        try Task.checkCancellation()
+        let label=action.title(scene.targets)
+        let target = scene.targets.first(where:{$0.id==action.id})
+        let mouse=NSEvent.mouseLocation.flipped
+        let position:CGPoint
+        if let t=target {position=t.center}
+        else if lab {position=scene.targets.first?.center ?? mouse}
+        else if !scene.rect.isEmpty && !scene.rect.contains(mouse) {position=CGPoint(x:scene.rect.midX,y:scene.rect.midY)}
+        else {position=mouse}
+        if !lab && scene.pid != NSWorkspace.shared.frontmostApplication?.processIdentifier {throw Problem("前台应用已变化")}
+        let clicking:Bool
+        if case .click=action {clicking=true} else {clicking=false}
+        if metric.pointer==nil {metric.pointer=Latency.now()-metric.origin}
+        overlay.move(to:position,click:clicking) { [weak self] in
+            guard let self,self.command==id,self.metric.draw==nil else {return}
+            self.metric.draw=Latency.now()-self.metric.origin
+        }
+        var route=remote ? "DeepSeek" : "本机"
+        if lab {
+            route += " · 练习"
+            switch action {
+            case .click(let i):
+                guard let b=labButtons[i], b.window != nil,b.title==target?.name else {throw Problem("请回到练习区")}
+                // Deliver the same AppKit action as a press, without NSButton's blocking animation.
+                guard b.sendAction(b.action,to:b.target) else {throw Problem("练习控件未响应")}
+            case .type(let s):labText=s
+            case .scroll(let dy):labCount = max(0,labCount + (dy>0 ? 1 : -1))
+            default:break
+            }
+        } else if drive {
+            if clicking && (remote || Router.requiresApproval(label)) {
+                guard await confirm(label) else {throw Problem("已取消点击")}
+            }
+            try Task.checkCancellation()
+            guard command==id,canDrive else {return}
+            switch action {
+            case .open(let bundle):
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier==scene.pid,
+                    let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else {throw Problem("未找到已安装的应用或前台已切换")}
+                _ = try await NSWorkspace.shared.openApplication(at:url,configuration:NSWorkspace.OpenConfiguration())
+                route += " · 启动"
+            default:
+                let task=Task.detached(priority:.userInitiated) { try Desktop.execute(action,scene,point:position) }
+                route += " · " + (try await withTaskCancellationHandler {try await task.value} onCancel:{task.cancel()})
+            }
+        } else {route += " · 预览"}
+        guard command==id else {return}
+        if metric.dispatched==nil {metric.dispatched=Latency.now()-metric.origin}
+        metric.path=route
+        message=label
+        overlay.say(lab ? "练习" : drive ? "EMV" : "预览",label)
+    }
+    func confirm(_ text:String) async -> Bool {
+        await withCheckedContinuation { continuation in
+            self.awaiting=continuation
+            let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:440,height:128),styleMask:[.nonactivatingPanel,.titled,.fullSizeContentView],backing:.buffered,defer:false)
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent=true;panel.isFloatingPanel=true
+            panel.level = .floating;panel.hidesOnDeactivate=false
+            panel.isReleasedWhenClosed=false
+            panel.contentView=NSHostingView(rootView:
+                VStack(alignment:.leading,spacing:12) {
+                    Text("EMV  ·  确认这次点击").font(.headline)
+                    Text(text).lineLimit(1).truncationMode(.middle)
+                    HStack {
+                        Text("15 秒后取消").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("取消") { self.resolve(false) }
+                        Button("确认点击") { self.resolve(true) }.buttonStyle(.borderedProminent)
+                    }
+                }.padding(20).frame(width:440,height:128))
+            panel.center();panel.orderFrontRegardless()
+            approvalPanel=panel
+            approvalTimeout=Task {
+                try? await Task.sleep(for:.seconds(15))
+                if !Task.isCancelled {resolve(false)}
+            }
+        }
+    }
+    func resolve(_ accepted:Bool) {
+        approvalTimeout?.cancel();approvalTimeout=nil
+        approvalPanel?.orderOut(nil);approvalPanel=nil
+        awaiting?.resume(returning:accepted);awaiting=nil
+    }
+}
