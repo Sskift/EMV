@@ -110,9 +110,9 @@ def compiler(out, baseline=False):
     )
 
 
-def run(items, binary):
+def run(items, binary, views=False):
     return subprocess.run(
-        [binary],
+        [binary, *(["--views"] if views else [])],
         text=True,
         capture_output=True,
         check=True,

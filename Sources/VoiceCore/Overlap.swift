@@ -173,21 +173,32 @@ public struct PlanTimes: Sendable {
   private struct Draft {
     let proposal: Proposal
     let job: Task<PlanTimes, Error>
+    var heldRevision: String?
   }
   private var draft: Draft?
+  private let preferViews: Bool
+  // A no-I/O placeholder prevents the following partials from spinning up
+  // a new request for another spelling of the same local filter.
+  private var coveredView: Proposal?
+  public private(set) var skippedViews = 0
   private var finalJob: Task<PlanTimes, Error>?
   private var closed = false
   public private(set) var launches = 0
   public private(set) var source = ProposalSource.final
   public private(set) var recovered = false
-  public init(_ mode: OverlapMode) { self.mode = mode }
+  public init(_ mode: OverlapMode, preferViews: Bool = false) {
+    self.mode = mode
+    self.preferViews = preferViews
+  }
   public func discard() {
+    coveredView = nil
     if !closed {
       draft?.job.cancel()
       draft = nil
     }
   }
   public func cancel() {
+    coveredView = nil
     closed = true
     draft?.job.cancel()
     draft = nil
@@ -199,7 +210,24 @@ public struct PlanTimes: Sendable {
   ) {
     guard !closed, mode != .serial else { return }
     let s = Spoken.key(partial)
-    if let draft, draft.proposal.compatible(s), Spoken.eligible(s) { return }
+    if let draft, Spoken.eligible(s) {
+      if draft.proposal.compatible(s) {
+        self.draft?.heldRevision = nil
+        return
+      }
+      // A partial object may be a phonetic fragment that the next packet
+      // replaces. Retain computation for ONE such revision without admitting
+      // it to Proposal.accepts or blocking the final on that computation.
+      if draft.proposal.source == .branches, s.hasPrefix(draft.proposal.text),
+        draft.heldRevision == nil || draft.heldRevision == s,
+        Self.unfinishedObject(s)
+      {
+        self.draft?.heldRevision = s
+        return
+      }
+    }
+    if let coveredView, coveredView.compatible(s), Spoken.eligible(s) { return }
+    coveredView = nil
     draft?.job.cancel()
     draft = nil
     guard launches < 2, Spoken.eligible(s),
@@ -226,6 +254,11 @@ public struct PlanTimes: Sendable {
       p = Proposal(
         text: s, alternatives: variants, source: variants.isEmpty ? .exact : .alternatives)
     }
+    if preferViews && ViewIntent.covers(p, in: targets) {
+      coveredView = p
+      skippedViews += 1
+      return
+    }
     launches += 1
     draft = Draft(
       proposal: p,
@@ -234,7 +267,15 @@ public struct PlanTimes: Sendable {
         return try await operation(p)
       })
   }
+  private static func unfinishedObject(_ s: String) -> Bool {
+    guard let pos = s.lastIndex(of: "把") else { return false }
+    let tail = s[s.index(after: pos)...]
+    return (1...2).contains(tail.count)
+      && tail.unicodeScalars.allSatisfy { (0x4e00...0x9fff).contains($0.value) }
+      && !tail.contains(where: { "零一两二三四五六七八九十百千万不没别停错改再后换取加减调增降低高".contains($0) })
+  }
   private static func incomplete(_ s: String) -> Bool {
+    if unfinishedObject(s) { return true }
     if s.contains("把"),
       ["数", "数字", "数值", "计数器", "数量", "音量", "大小", "字号", "字体", "亮度", "列表", "这个", "位置"].contains(
         where: { s.hasSuffix($0) })

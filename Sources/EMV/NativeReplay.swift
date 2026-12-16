@@ -161,6 +161,11 @@ import VoiceCore
       clock.plan?.discard()
       action = direct
       clock.record["method"] = "local"
+    } else if let view = try ViewIntent.resolve(request, in: scene.targets) {
+      clock.plan?.discard()
+      action = view
+      clock.record["method"] = "local"
+      clock.record["source"] = "view"
     } else if let planner, !text.isEmpty, !Desktop.privateName(text) {
       // Only public fixture labels are eligible as context.
       try await Task.detached { try scene.checked() }.value

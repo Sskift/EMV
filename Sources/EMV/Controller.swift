@@ -593,9 +593,18 @@ struct Measurements {
         var local = fast
         if local == nil && !forcePlanner { local = try Router.route(text, in: scene.targets) }
         if local == nil && !forcePlanner { local = appRequest(text) }
-        if local != nil { pending?.discard() }
         let pair = local == nil && !lab ? NavigationPair.parse(text) : nil
         let request = pair?.first ?? text
+        let inferred: Bool
+        if local == nil && !forcePlanner && !lab && (pair == nil || shareLabels),
+          let view = try ViewIntent.resolve(request, in: scene.targets)
+        {
+          local = view
+          inferred = true
+        } else {
+          inferred = false
+        }
+        if local != nil { pending?.discard() }
         var history = [String]()
         var previous: String?
         for index in 0..<5 {
@@ -650,7 +659,8 @@ struct Measurements {
           guard previous != label else { throw Problem("模型重复上一步，已暂停") }
           previous = label
           try await perform(
-            action, scene: scene, lab: lab, drive: drive, remote: remote, id: id, fence: fence,
+            action, scene: scene, lab: lab, drive: drive, remote: remote, id: id,
+            inferred: inferred, fence: fence,
             ticket: ticket)
           guard command == id, !Task.isCancelled else { return }
           if index == 0, remote, metric.dispatched != nil, spec, lab || shareLabels {
@@ -663,7 +673,7 @@ struct Measurements {
             guard command == id, canDrive, shareLabels else { return }
             let firstTarget = scene.targets.first(where: { $0.id == action.id })
             try await perform(
-              followup, scene: next, lab: false, drive: true, remote: true, id: id,
+              followup, scene: next, lab: false, drive: true, remote: false, id: id, inferred: true,
               previousTarget: firstTarget, fence: fence, ticket: ticket)
             if command == id {
               message = label + " → " + followup.title(next.targets)
@@ -723,6 +733,7 @@ struct Measurements {
   }
   private func perform(
     _ action: Action, scene: Scene, lab: Bool, drive: Bool, remote: Bool, id: UUID,
+    inferred: Bool,
     previousTarget: Target? = nil, fence: CorrectionFence? = nil,
     ticket: CorrectionFence.Ticket? = nil
   ) async throws {
@@ -756,7 +767,9 @@ struct Measurements {
     let canNavigate =
       shareLabels
       && ((quickNavigation && Router.navigation(target)) || isPracticeButton(target, in: scene))
-    let needsClick = clicking && ((remote && !canNavigate) || Router.requiresApproval(label))
+    let needsClick = ViewIntent.needsClickReview(
+      action, targets: scene.targets,
+      inferred: inferred || remote, navigationAllowed: canNavigate)
     let needsText =
       remote
       && {
@@ -775,7 +788,7 @@ struct Measurements {
       try Task.checkCancellation()
       guard command == id else { throw CancellationError() }
     }
-    var route = remote ? "DeepSeek" : "本机"
+    var route = remote ? "DeepSeek" : (inferred ? "本机 · 视图定位" : "本机")
     if lab {
       try await protectContinuousTurn()
       route += " · 练习"

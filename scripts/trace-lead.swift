@@ -31,7 +31,12 @@ struct Coverage: Encodable {
     }
   }
   static func measure(_ sample: Recording, mode: OverlapMode) async throws -> Coverage {
-    let window = Overlap(mode)
+    #if EMV_041
+      let window = Overlap(mode)
+    #else
+      let views = CommandLine.arguments.contains("--views")
+      let window = Overlap(mode, preferViews: views)
+    #endif
     let final = sample.final
     var latest = ""
     for event in sample.partials {
@@ -68,6 +73,13 @@ struct Coverage: Encodable {
       window.offer(candidate, targets: labels, predicted: nil, operation: placeholder(event.at))
     }
     let first = NavigationPair.parse(final.words)?.first ?? final.words
+    #if !EMV_041
+      if views, (try? ViewIntent.resolve(first, in: labels)) != nil {
+        window.discard()
+        return Coverage(
+          mode: mode.rawValue, source: "view", launches: window.launches, lead: 0, start: final.at)
+      }
+    #endif
     let ready = try await window.resolve(
       first, sameContext: true, operation: placeholder(final.at))
     return Coverage(

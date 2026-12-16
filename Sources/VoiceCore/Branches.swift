@@ -64,10 +64,22 @@ public enum Branches {
       if has(["增加", "加", "+", "increment", "increase", "加一", "加1", "增大"]),
         has(["减少", "减", "-", "−", "decrement", "decrease", "减一", "减1", "减小"])
       {
-        let subjects = ["数字", "数", root == "把" ? "这个数字" : "数值", "计数器"]
+        // A packet can stop between the two characters of 这个. Keep the
+        // missing classifier in every forecast instead of requesting again.
+        let subjects: [String]
+        switch root {
+        case "把这": subjects = ["个数字", "个数", "个计数器", "数字"]
+        case "把": subjects = ["数字", "这个数字", "计数器", "数"]
+        default: subjects = ["数字", "数", "计数器", "数值"]
+        }
         add(subjects, ["加1", "加一", "增加1"])
         add(subjects, ["减1", "减去1", "减去一"])
-        add(subjects, ["清零", "归零", "变回0"])
+        // Both number spellings must have reached the model. Never map
+        // digits in the final transcript to a branch it has not seen.
+        add(subjects, ["清零", "归零"])
+        for noun in subjects.prefix(2) {
+          groups[2].append(contentsOf: ["变回0", "变回零"].map { prefix + noun + $0 })
+        }
       } else if has(["提高音量", "增大音量", "音量加", "volumeup"])
         && has(["降低音量", "减小音量", "音量减", "volumedown"])
       {
