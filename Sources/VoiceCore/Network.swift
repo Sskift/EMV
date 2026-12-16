@@ -40,7 +40,8 @@ public enum Network {
           first = false
         }
         if let command = try parser.read(line) {
-          return try PlannerWire.decode(command, targets: targets)
+          return try PlannerWire.decode(
+            command, targets: Array(targets.prefix(100)), userText: text)
         }
       }
       // An EOF can be a severed connection halfway through a target number.
@@ -61,33 +62,46 @@ public enum Network {
     let socket = session.webSocketTask(with: request)
     socket.maximumMessageSize = 1 << 20
     socket.resume()
-    func next() async throws -> SpeechEvent {
+    func next() async throws -> SpeechPacket {
       switch try await socket.receive() {
-      case .string(let s): return try SpeechWire.read(Data(s.utf8))
-      case .data(let d): return try SpeechWire.read(d)
+      case .string(let s): return try SpeechWire.unpack(Data(s.utf8))
+      case .data(let d): return try SpeechWire.unpack(d)
       @unknown default: throw Problem("语音识别事件无效")
       }
     }
     do {
       try await withTaskCancellationHandler {
         try await socket.send(.string(SpeechWire.create(silence: silence, delay: delay)))
-        guard try await next() == .ready else { throw Problem("豆包会话未就绪") }
+        guard try await next().event == .ready else { throw Problem("豆包会话未就绪") }
         await receive(.ready)
         try await withThrowingTaskGroup(of: Void.self) { group in
           group.addTask {
+            var sent = false
             for try await packet in audio {
+              sent = true
               try Task.checkCancellation()
               try await socket.send(.string(SpeechWire.chunk(packet)))
             }
             try Task.checkCancellation()
+            // At key-up, speech can end during a syllable. Flush the acoustic
+            // context without waiting for a wall-clock silence timeout.
+            if silence == nil && sent {
+              let flush = SpeechWire.chunk(Data(count: 2560))  // 80 ms, PCM16
+              for _ in 0..<3 {
+                try Task.checkCancellation()
+                try await socket.send(.string(flush))
+              }
+            }
             try await socket.send(.string(SpeechWire.close))
             try await Task.sleep(for: .seconds(5))
             throw Problem("等待最后一句转写超时")
           }
           group.addTask {
+            var gate = SpeechGate()
             while !Task.isCancelled {
-              let event = try await next()
+              let packet = try await next()
               try Task.checkCancellation()
+              guard let event = gate.accept(packet) else { continue }
               await receive(event)
               if event == .closed { return }
             }

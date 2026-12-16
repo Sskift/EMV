@@ -1,70 +1,100 @@
 import AVFoundation
 import VoiceCore
 
-typealias PCMStream = AsyncThrowingStream<Data,Error>
+typealias PCMStream = AsyncThrowingStream<Data, Error>
 
 final class Microphone {
-    private let engine = AVAudioEngine()
-    private var output:PCMStream.Continuation?
-    private var active = false
-    var isActive:Bool {active}
-    static func authorization() async -> Bool {
-        let status = AVCaptureDevice.authorizationStatus(for:.audio)
-        if status == .notDetermined {return await AVCaptureDevice.requestAccess(for:.audio)}
-        return status == .authorized
+  private let engine = AVAudioEngine()
+  private var output: PCMStream.Continuation?
+  private var active = false
+  var isActive: Bool { active }
+  static func authorization() async -> Bool {
+    let status = AVCaptureDevice.authorizationStatus(for: .audio)
+    if status == .notDetermined { return await AVCaptureDevice.requestAccess(for: .audio) }
+    return status == .authorized
+  }
+  func open(meter: @escaping @Sendable (Float) -> Void) throws -> PCMStream {
+    let node = engine.inputNode
+    let source = node.outputFormat(forBus: 0)
+    guard source.sampleRate > 0, source.channelCount > 0,
+      let target = AVAudioFormat(
+        commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false),
+      let converter = AVAudioConverter(from: source, to: target)
+    else { throw Problem("没有可用的麦克风") }
+    let (stream, continuation) = PCMStream.makeStream(bufferingPolicy: .bufferingOldest(150))
+    output = continuation
+    let split = Packetizer(converter, target, continuation, meter)
+    node.installTap(
+      onBus: 0, bufferSize: AVAudioFrameCount(source.sampleRate * 0.02), format: source
+    ) { input, _ in
+      split.write(input)
     }
-    func open(meter:@escaping @Sendable(Float)->Void) throws -> PCMStream {
-        let node=engine.inputNode
-        let source=node.outputFormat(forBus:0)
-        guard source.sampleRate > 0,source.channelCount>0,
-              let target=AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:16000,channels:1,interleaved:false),
-              let converter=AVAudioConverter(from:source,to:target) else { throw Problem("没有可用的麦克风") }
-        let (stream,continuation) = PCMStream.makeStream(bufferingPolicy:.bufferingOldest(150))
-        output=continuation
-        let split = Packetizer(converter,target,continuation,meter)
-        node.installTap(onBus:0,bufferSize:AVAudioFrameCount(source.sampleRate*0.02),format:source) { input,_ in
-            split.write(input)
-        }
-        active=true
-        engine.prepare()
-        do {try engine.start()} catch {stop();throw error}
-        return stream
+    active = true
+    engine.prepare()
+    do { try engine.start() } catch {
+      stop()
+      throw error
     }
-    func stop() {
-        if active {engine.inputNode.removeTap(onBus:0);engine.stop();active=false}
-        output?.finish();output=nil
+    return stream
+  }
+  func stop() {
+    if active {
+      engine.inputNode.removeTap(onBus: 0)
+      engine.stop()
+      active = false
     }
-    deinit {stop()}
+    output?.finish()
+    output = nil
+  }
+  deinit { stop() }
 }
 
 /// Downmix/resample off the main thread. AVAudioEngine may deliver larger blocks
 /// than the requested size; keep every sample, including the final short block.
 private final class Packetizer: @unchecked Sendable {
-    let converter:AVAudioConverter
-    let format:AVAudioFormat
-    let stream:PCMStream.Continuation
-    let meter:@Sendable(Float)->Void
-    init(_ converter:AVAudioConverter,_ format:AVAudioFormat,_ stream:PCMStream.Continuation,_ meter:@escaping @Sendable(Float)->Void){
-        self.converter=converter;self.format=format;self.stream=stream;self.meter=meter
+  let converter: AVAudioConverter
+  let format: AVAudioFormat
+  let stream: PCMStream.Continuation
+  let meter: @Sendable (Float) -> Void
+  init(
+    _ converter: AVAudioConverter, _ format: AVAudioFormat, _ stream: PCMStream.Continuation,
+    _ meter: @escaping @Sendable (Float) -> Void
+  ) {
+    self.converter = converter
+    self.format = format
+    self.stream = stream
+    self.meter = meter
+  }
+  func write(_ input: AVAudioPCMBuffer) {
+    let capacity =
+      AVAudioFrameCount(ceil(Double(input.frameLength) * 16000 / input.format.sampleRate)) + 128
+    guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
+    var supplied = false
+    var error: NSError?
+    let status = converter.convert(to: out, error: &error) { _, state in
+      if supplied {
+        state.pointee = .noDataNow
+        return nil
+      }
+      supplied = true
+      state.pointee = .haveData
+      return input
     }
-    func write(_ input:AVAudioPCMBuffer) {
-        let capacity=AVAudioFrameCount(ceil(Double(input.frameLength)*16000/input.format.sampleRate))+128
-        guard let out=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:capacity) else {return}
-        var supplied=false
-        var error:NSError?
-        let status=converter.convert(to:out,error:&error){_,state in
-            if supplied {state.pointee = .noDataNow;return nil}
-            supplied=true;state.pointee = .haveData;return input
-        }
-        if status == .error { stream.finish(throwing:Problem("音频转换失败"));return }
-        guard let data=out.int16ChannelData?[0],out.frameLength>0 else {return}
-        let n=Int(out.frameLength)
-        var peak:Float = 0
-        for i in stride(from:0,to:n,by:8) {peak=max(peak,abs(Float(data[i]))/32768)}
-        meter(peak)
-        for start in stride(from:0,to:n,by:640) {
-            let d=Data(bytes:data.advanced(by:start),count:2*min(640,n-start))
-            if case .dropped = stream.yield(d) {stream.finish(throwing:Problem("网络未跟上录音，本次操作已取消"));return}
-        }
+    if status == .error {
+      stream.finish(throwing: Problem("音频转换失败"))
+      return
     }
+    guard let data = out.int16ChannelData?[0], out.frameLength > 0 else { return }
+    let n = Int(out.frameLength)
+    var peak: Float = 0
+    for i in stride(from: 0, to: n, by: 8) { peak = max(peak, abs(Float(data[i])) / 32768) }
+    meter(peak)
+    for start in stride(from: 0, to: n, by: 640) {
+      let d = Data(bytes: data.advanced(by: start), count: 2 * min(640, n - start))
+      if case .dropped = stream.yield(d) {
+        stream.finish(throwing: Problem("网络未跟上录音，本次操作已取消"))
+        return
+      }
+    }
+  }
 }

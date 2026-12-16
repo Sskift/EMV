@@ -101,13 +101,13 @@ enum Desktop {
     scene.rect = frameOf(w) ?? .zero
     var queue = [w]
     var i = 0
-    var seen = Set<CFHashCode>()
+    var seen = Set<AXUIElement>()
     while i < queue.count && i < 750 && scene.targets.count < 160 && Latency.now() - start < budget
       && !Task.isCancelled
     {
       let node = queue[i]
       i += 1
-      guard seen.insert(CFHash(node)).inserted else { continue }
+      guard seen.insert(node).inserted else { continue }
       var raw: CFArray?
       AXUIElementSetMessagingTimeout(node, 0.045)
       guard AXUIElementCopyMultipleAttributeValues(node, fields as CFArray, [], &raw) == .success,
@@ -166,14 +166,21 @@ enum Desktop {
     }
   }
   static func press(_ node: AXUIElement, target: Target, scene: Scene) throws -> String {
-    guard let f = frameOf(node), abs(f.midX - target.center.x) < 3,
+    // One AX message for the live identity/geometry check on the critical path.
+    let check = [
+      "AXPosition", "AXSize", "AXRole", "AXSubrole", "AXEnabled", "AXTitle", "AXDescription",
+      "AXPlaceholderValue", "AXHelp",
+    ]
+    var raw: CFArray?
+    guard AXUIElementCopyMultipleAttributeValues(node, check as CFArray, [], &raw) == .success,
+      let a = raw as? [AnyObject], a.count == check.count,
+      let f = frame(a[0], a[1]), abs(f.midX - target.center.x) < 3,
       abs(f.midY - target.center.y) < 3,
-      (read(node, "AXEnabled") as? Bool) != false,
-      read(node, "AXSubrole") as? String != "AXSecureTextField",
-      read(node, "AXRole") as? String == target.role,
-      ["AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp"].contains(where: {
-        (read(node, $0) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == target.name
-      })
+      (a[4] as? Bool) != false,
+      a[3] as? String != "AXSecureTextField", a[2] as? String == target.role,
+      a[5...].compactMap({ $0 as? String }).map({
+        $0.trimmingCharacters(in: .whitespacesAndNewlines)
+      }).first(where: { !$0.isEmpty }) == target.name
     else { throw Problem("控件已变化，请重试") }
     try scene.checked()
     if editable.contains(target.role)
@@ -186,6 +193,7 @@ enum Desktop {
       (names as? [String])?.contains("AXPress") == true
     {
       try Task.checkCancellation()
+      AXUIElementSetMessagingTimeout(node, 0.6)
       guard AXUIElementPerformAction(node, "AXPress" as CFString) == .success else {
         throw Problem("AXPress 未确认，未重复点击")
       }
@@ -209,7 +217,7 @@ enum Desktop {
     return "CGEvent"
   }
   static func execute(_ action: Action, _ scene: Scene, point: CGPoint) throws -> String {
-    try scene.checked()
+    if case .click = action { try Task.checkCancellation() } else { try scene.checked() }
     switch action {
     case .click(let id):
       guard let target = scene.targets.first(where: { $0.id == id }), let node = scene.refs[id]
@@ -233,11 +241,40 @@ enum Desktop {
         !IsSecureEventInputEnabled()
       else { throw Problem("请先聚焦普通输入框，安全输入框禁止写入") }
       try scene.checked()
-      guard
-        AXUIElementSetAttributeValue(focused, "AXSelectedText" as CFString, text as CFString)
-          == .success
-      else { throw Problem("此输入框不支持直接插入文本") }
-      return "AXSelectedText"
+      var writable: DarwinBoolean = false
+      if AXUIElementIsAttributeSettable(focused, "AXSelectedText" as CFString, &writable)
+        == .success && writable.boolValue
+      {
+        guard
+          AXUIElementSetAttributeValue(focused, "AXSelectedText" as CFString, text as CFString)
+            == .success
+        else { throw Problem("输入未得到确认，已停止") }
+        return "AXSelectedText"
+      }
+      // Some web inputs do not expose AXSelectedText. Preserve the clipboard
+      // and never put a newline or a key combination into a fallback event.
+      var buffer = [UniChar]()
+      func flush() throws {
+        guard !buffer.isEmpty else { return }
+        try Task.checkCancellation()
+        guard !IsSecureEventInputEnabled(), let now = element(root, "AXFocusedUIElement"),
+          CFEqual(now, focused)
+        else { throw Problem("输入焦点已变化") }
+        for down in [true, false] {
+          let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+          event?.flags = []
+          event?.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer)
+          try send(event, scene)
+        }
+        buffer.removeAll(keepingCapacity: true)
+      }
+      for scalar in text.unicodeScalars {
+        let code = String(scalar).utf16
+        if buffer.count + code.count > 20 { try flush() }
+        buffer.append(contentsOf: code)
+      }
+      try flush()
+      return "CGUnicode"
     case .point, .stop: return "预览"
     case .open: throw Problem("未解析应用")
     }

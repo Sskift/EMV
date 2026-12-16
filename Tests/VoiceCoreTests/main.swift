@@ -1,3 +1,4 @@
+import CoreGraphics
 // A small dependency-free runner. The Command Line Tools ship neither XCTest nor Testing.
 import Foundation
 import VoiceCore
@@ -28,9 +29,52 @@ let route = RouteTests()
 let wire = ProtocolTests()
 try route.testLocal()
 try route.testReject()
+for verb in ["点击。", "点", "指向。", "输入", "移动到"] { expectError(try Router.route(verb)) }
+equal(Router.number("第十二个"), 12)
+equal(Router.number("十号"), 10)
+equal(Router.number("一号"), 1)
+isNil(Router.number("0号"))
+isNil(Router.number("一二"))
+equal(try Router.route("点击搜索按钮", in: route.list), .click(1))
 try wire.testSpeech()
 try wire.testSSE()
 try wire.testNoTruncation()
 try wire.testDecoder()
 try wire.testEndpoint()
+
+var gate = SpeechGate()
+equal(gate.accept(.init(event: .began, item: "a")), .began)
+equal(gate.accept(.init(event: .partial("向上"), item: "a")), .partial("向上"))
+equal(gate.accept(.init(event: .began, item: "b")), .began)
+isNil(gate.accept(.init(event: .final("向上"), item: "a")))
+equal(gate.accept(.init(event: .final("向下"), item: "b")), .final("向下"))
+isNil(gate.accept(.init(event: .final("向下"), item: "b")))
+isNil(gate.accept(.init(event: .partial("向"), item: "b")))
+equal(gate.accept(.init(event: .closed)), .closed)
+let bailian = try PlannerConfig(
+  base: "https://example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+  model: "deepseek-v4.1-flash-1214", key: "fixture")
+let request = try PlannerWire.request(bailian, text: "test", app: "EMV", targets: [])
+let json = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+equal(json["enable_thinking"] as? Bool, false)
+isNil(json["thinking"])
+
+if let port = ProcessInfo.processInfo.environment["EMV_FIXTURE_PORT"], let n = Int(port) {
+  let config = try PlannerConfig(base: "http://127.0.0.1:\(n)/v1", model: "test", key: "dummy-only")
+  let fixture = [Target(1, "first", "AXButton", .zero), Target(12, "second", "AXButton", .zero)]
+  for prompt in ["normal", "retry"] {
+    let step = try await Network.plan(config, text: prompt, app: "Fixture", targets: fixture)
+    equal(step.action, .click(12))
+  }
+  for prompt in ["truncated", "redirect"] {
+    do {
+      _ = try await Network.plan(config, text: prompt, app: "Fixture", targets: fixture)
+      fatalError("should have refused invalid response")
+    } catch { passed += 1 }
+  }
+}
+equal(try PlannerWire.decode("T", targets: [], userText: "在搜索框输入“EMV”"), Step(.type("EMV")))
+expectError(try PlannerWire.decode("T", targets: [], userText: "点击增加"))
+expectError(try PlannerWire.decode("T", targets: [], userText: "输入“foo\nbar”"))
+expectError(try PlannerWire.decode("T", targets: [], userText: "输入“1”和“2”"))
 print("PASS \(passed) assertions")

@@ -114,15 +114,44 @@ public enum Router {
   public static func safeText(_ s: String) -> Bool {
     !s.isEmpty && s.utf16.count <= 500 && s.rangeOfCharacter(from: .controlCharacters) == nil
   }
+  /// A remote model may select the insert operation, never generate keystrokes.
+  public static func quotedInput(_ s: String) -> String? {
+    let normalized = s.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(
+      of: "”", with: "\"")
+    let chunks = normalized.components(separatedBy: "\"")
+    guard chunks.count == 3, safeText(chunks[1]),
+      ["输入", "键入", "type ", "填写"].contains(where: { normalized.lowercased().contains($0) })
+    else { return nil }
+    return chunks[1]
+  }
   public static func matches(_ s: String, in targets: [Target]) -> [Target] {
     let t = token(s)
     guard !t.isEmpty else { return [] }
     let exact = targets.filter { $0.token == t }
     if !exact.isEmpty { return exact }
-    if let num = Int(t.replacingOccurrences(of: "号", with: "")), t == "\(num)号" || t == "\(num)" {
+    if t.hasSuffix("按钮") && t.count > 2 {
+      return targets.filter { $0.token == String(t.dropLast(2)) && $0.role == "AXButton" }
+    }
+    if let num = number(t) {
       return targets.filter { $0.id == num }
     }
     return []
+  }
+  public static func number(_ token: String) -> Int? {
+    var s = token
+    if s.hasPrefix("第") { s.removeFirst() }
+    if s.hasSuffix("号") || s.hasSuffix("个") { s.removeLast() }
+    if let n = Int(s), (1...160).contains(n), String(n) == s { return n }
+    let digits = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+    if s == "两" { return 2 }
+    if let single = digits.firstIndex(of: s), single > 0 { return single }
+    let parts = s.components(separatedBy: "十")
+    if parts.count == 2, let tens = parts[0].isEmpty ? 1 : digits.firstIndex(of: parts[0]),
+      let units = parts[1].isEmpty ? 0 : digits.firstIndex(of: parts[1]), tens > 0
+    {
+      return tens * 10 + units
+    }
+    return nil
   }
   public static func query(_ text: String) -> (click: Bool, label: String)? {
     var s = token(text)
@@ -142,6 +171,12 @@ public enum Router {
     var s = token(original)
     if s.hasPrefix("请") { s.removeFirst() }
     if let hit = simple[s] { return hit }
+    if [
+      "点", "点击", "指向", "点一下", "按一下", "点击一下", "移到", "click", "pointat", "pointto", "输入", "键入",
+      "type", "打开", "切换到", "单击", "点开", "移动到", "指一下",
+    ].contains(s) {
+      throw Problem("没有听清目标，请说完整指令")
+    }
     for prefix in ["输入文字", "输入", "键入", "type "] where original.lowercased().hasPrefix(prefix) {
       var literal = String(original.dropFirst(prefix.count))
       while literal.first.map({ " ：:，,".contains($0) }) == true { literal.removeFirst() }
