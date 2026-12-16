@@ -1,10 +1,14 @@
 import AppKit
+import QuartzCore
 import VoiceCore
 
 extension CGPoint {
   // AX and Quartz use top-left global coordinates. AppKit uses bottom-left.
-  var flipped: CGPoint { CGPoint(x: x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - y) }
-  func distance(to other: CGPoint) -> CGFloat { hypot(x - other.x, y - other.y) }
+  // Cocoa's global origin is on the primary screen, including multi-display setups.
+  var flipped: CGPoint {
+    let primaryHeight = NSScreen.screens.first?.frame.maxY ?? CGDisplayBounds(CGMainDisplayID()).maxY
+    return CGPoint(x: x, y: primaryHeight - y)
+  }
 }
 
 final class FloatingPanel: NSPanel {
@@ -25,183 +29,413 @@ final class FloatingPanel: NSPanel {
     sharingType = .none
   }
 }
-private let mint = NSColor(srgbRed: 0.33, green: 0.97, blue: 0.81, alpha: 1)
-private let ink = NSColor(srgbRed: 0.045, green: 0.083, blue: 0.10, alpha: 1)
+
+private let mint = NSColor(srgbRed: 0.35, green: 0.84, blue: 0.70, alpha: 1)
+private let ink = NSColor(srgbRed: 0.035, green: 0.070, blue: 0.065, alpha: 1)
+
 private final class CursorView: NSView {
-  var click: Bool = false
+  var click = false
   var progress: Double = 0
-  var draft: Bool = false
-  var didDraw: (() -> Void)?
+  var clickProgress: Double = 1
+  var draft = false
+  var heading = naturalPointerAngle
+  var drawCallbacks: [() -> Void] = []
+
   override func draw(_ dirtyRect: NSRect) {
+    guard let context = NSGraphicsContext.current?.cgContext else { return }
     let color = draft ? NSColor.systemYellow : mint
-    let r = 13 + min(1, progress * 2) * (click ? 16 : 3)
-    let circle = NSBezierPath(ovalIn: CGRect(x: 48 - r, y: 48 - r, width: 2 * r, height: 2 * r))
-    color.withAlphaComponent(0.16).setFill()
-    circle.fill()
-    color.withAlphaComponent(0.9).setStroke()
-    circle.lineWidth = click ? 2.8 : 1.5
-    circle.stroke()
-    let p = NSBezierPath()
-    p.move(to: .init(x: 48, y: 48))
-    for pt in [
-      CGPoint(x: 54, y: 19), CGPoint(x: 60, y: 27), CGPoint(x: 67, y: 17), CGPoint(x: 73, y: 21),
-      CGPoint(x: 65, y: 31), CGPoint(x: 76, y: 34),
-    ] { p.line(to: pt) }
-    p.close()
-    p.lineJoinStyle = .round
+    let travel = CGFloat(min(1, max(0, progress)))
+    let pulse = CGFloat(min(1, max(0, clickProgress)))
+    let energy = sin(travel * .pi)
+
+    context.saveGState()
+    let radius = 12 + energy * 2
+    let halo = NSBezierPath(ovalIn: CGRect(x: 48 - radius, y: 48 - radius,
+                                           width: radius * 2, height: radius * 2))
+    color.withAlphaComponent(0.09 + energy * 0.08).setFill()
+    halo.fill()
+    color.withAlphaComponent(draft ? 0.82 : 0.60).setStroke()
+    halo.lineWidth = draft ? 1.25 : 1
+    if draft { halo.setLineDash([3, 3], count: 2, phase: 0) }
+    halo.stroke()
+
+    if click {
+      let expansion = 1 - pow(1 - pulse, 3)
+      let ringRadius = 16 + expansion * 12
+      let ring = NSBezierPath(ovalIn: CGRect(x: 48 - ringRadius, y: 48 - ringRadius,
+                                             width: ringRadius * 2, height: ringRadius * 2))
+      color.withAlphaComponent(0.52 * (1 - pulse)).setStroke()
+      ring.lineWidth = 1.4
+      ring.stroke()
+      if pulse < 0.5 {
+        let impact = NSBezierPath(ovalIn: CGRect(x: 43, y: 43, width: 10, height: 10))
+        color.withAlphaComponent(0.18 * (1 - pulse * 2)).setFill()
+        impact.fill()
+      }
+    }
+    context.restoreGState()
+
+    // The arrow has a light outer keyline and a dark inner keyline, so the tip
+    // stays legible over both bright documents and dark full-screen applications.
+    context.saveGState()
+    context.translateBy(x: 48, y: 48)
+    context.rotate(by: heading - naturalPointerAngle)
+    if click, pulse < 1 {
+      let scale = 1 + 0.045 * sin(pulse * .pi)
+      context.scaleBy(x: scale, y: scale)
+    }
+    let arrow = NSBezierPath()
+    arrow.move(to: .zero)
+    for point in [
+      CGPoint(x: 4, y: -24), CGPoint(x: 11, y: -15), CGPoint(x: 18, y: -25),
+      CGPoint(x: 23, y: -21), CGPoint(x: 15, y: -11), CGPoint(x: 26, y: -8),
+    ] {
+      arrow.line(to: point)
+    }
+    arrow.close()
+    arrow.lineJoinStyle = .round
+    arrow.lineCapStyle = .round
+
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.22)
+    shadow.shadowBlurRadius = 4
+    shadow.shadowOffset = CGSize(width: 0, height: -1.5)
+    shadow.set()
+    NSColor.white.withAlphaComponent(0.94).setStroke()
+    arrow.lineWidth = 5.5
+    arrow.stroke()
+    context.setShadow(offset: .zero, blur: 0, color: nil)
     ink.setStroke()
-    p.lineWidth = 4
-    p.stroke()
+    arrow.lineWidth = 3.2
+    arrow.stroke()
     color.setFill()
-    p.fill()
-    didDraw?()
-    didDraw = nil
+    arrow.fill()
+    context.restoreGState()
+
+    // This is deliberately tied to AppKit's real draw pass, never to a timer or
+    // to the end of the decorative flight. Remove before invoking to make each
+    // callback strictly one-shot even if a callback causes another draw request.
+    let callbacks = drawCallbacks
+    drawCallbacks.removeAll()
+    callbacks.forEach { $0() }
   }
 }
+
 private final class BadgeView: NSView {
   var badges: [(CGPoint, String)] = []
   override func draw(_ dirtyRect: NSRect) {
-    let attrs: [NSAttributedString.Key: Any] = [
-      .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold), .foregroundColor: ink,
+    let attributes: [NSAttributedString.Key: Any] = [
+      .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+      .foregroundColor: ink,
     ]
-    for (point, s) in badges {
-      let size = s.size(withAttributes: attrs)
-      let rect = CGRect(x: point.x, y: point.y, width: size.width + 12, height: 20)
-      let pill = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
-      ink.setStroke()
+    for (point, string) in badges {
+      let size = string.size(withAttributes: attributes)
+      let rect = CGRect(x: point.x, y: point.y, width: size.width + 14, height: 22)
+      let pill = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+      NSColor.white.withAlphaComponent(0.85).setStroke()
       pill.lineWidth = 3
       pill.stroke()
       mint.setFill()
       pill.fill()
-      s.draw(at: CGPoint(x: point.x + 6, y: point.y + 2), withAttributes: attrs)
+      ink.withAlphaComponent(0.25).setStroke()
+      pill.lineWidth = 0.7
+      pill.stroke()
+      string.draw(at: CGPoint(x: point.x + 7, y: point.y + 3), withAttributes: attributes)
     }
+  }
+}
+
+private final class TrailView: NSView {
+  var markerOnRight = false
+  override func draw(_ dirtyRect: NSRect) {
+    let x: CGFloat = markerOnRight ? 78 : 22
+    let ring = NSBezierPath(ovalIn: CGRect(x: x - 8, y: 14, width: 16, height: 16))
+    mint.withAlphaComponent(0.12).setFill()
+    ring.fill()
+    mint.withAlphaComponent(0.75).setStroke()
+    ring.lineWidth = 1.4
+    ring.stroke()
+    let center = NSBezierPath(ovalIn: CGRect(x: x - 2, y: 20, width: 4, height: 4))
+    mint.setFill()
+    center.fill()
+
+    let rect = CGRect(x: markerOnRight ? 5 : 34, y: 12, width: 58, height: 20)
+    let pill = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+    ink.withAlphaComponent(0.82).setFill()
+    pill.fill()
+    let attributes: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: 10, weight: .medium),
+      .foregroundColor: NSColor.white.withAlphaComponent(0.9),
+    ]
+    "上一步".draw(at: CGPoint(x: rect.minX + 12, y: 15), withAttributes: attributes)
   }
 }
 
 @MainActor final class Overlay {
   private let cursor = FloatingPanel(size: CGSize(width: 96, height: 96))
   private let pointer = CursorView(frame: CGRect(x: 0, y: 0, width: 96, height: 96))
+  private var displayLink: CADisplayLink?
+  private var activeFlight: PointerFlight?
+  private var clickBegan: Double?
+  private var reduceMotion = false
+  private var lastTick = 0.0
+  private var generation = 0
+  private var draftHandoff: (
+    position: CGPoint, heading: CGFloat, flight: PointerFlight?, time: Double
+  )?
   private var labels: [FloatingPanel] = []
   private var previous: FloatingPanel?
   private var trailExpiry: Task<Void, Never>?
-  /// A rapid second dispatch can overtake the cursor's first animation.
-  /// Mark the first destination without holding the executor for animation.
+
+  /// A rapid second dispatch can overtake the cursor's first animation. Mark
+  /// the first destination without holding the executor for visual animation.
   func trail(at point: CGPoint) {
     trailExpiry?.cancel()
     previous?.orderOut(nil)
-    let panel = FloatingPanel(size: CGSize(width: 60, height: 36))
-    let view = BadgeView(frame: CGRect(x: 0, y: 0, width: 60, height: 36))
-    view.badges = [(CGPoint(x: 20, y: 8), "1")]
-    panel.contentView = view
+    let panel = FloatingPanel(size: CGSize(width: 100, height: 44))
+    let view = TrailView(frame: CGRect(x: 0, y: 0, width: 100, height: 44))
     let p = point.flipped
-    panel.setFrameOrigin(CGPoint(x: p.x - 30, y: p.y - 18))
+    let screen = NSScreen.screens.first(where: { $0.frame.contains(p) })
+    view.markerOnRight = p.x + 92 > (screen?.frame.maxX ?? p.x + 93)
+    panel.contentView = view
+    let markerX: CGFloat = view.markerOnRight ? 78 : 22
+    panel.setFrameOrigin(CGPoint(x: p.x - markerX, y: p.y - 22))
     panel.orderFrontRegardless()
     previous = panel
     trailExpiry = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(900))
-      if !Task.isCancelled {
-        self?.previous?.orderOut(nil)
-        self?.previous = nil
-      }
+      guard !Task.isCancelled else { return }
+      self?.previous?.orderOut(nil)
+      self?.previous = nil
     }
   }
-  private let caption = FloatingPanel(size: CGSize(width: 396, height: 54))
+
+  private let caption = FloatingPanel(size: CGSize(width: 480, height: 58))
   private let line = NSTextField(labelWithString: "")
   private let mark = NSTextField(labelWithString: "")
+  private let statusDot = NSView(frame: CGRect(x: 18, y: 25, width: 7, height: 7))
   private var flight: Task<Void, Never>?
   private var expiry: Task<Void, Never>?
   private var labelExpiry: Task<Void, Never>?
   private var last: CGPoint?
+
   init() {
     cursor.contentView = pointer
-    let plate = NSView(frame: CGRect(x: 0, y: 0, width: 396, height: 54))
+
+    let plate = NSVisualEffectView(frame: CGRect(x: 0, y: 0, width: 480, height: 58))
+    plate.material = .hudWindow
+    plate.blendingMode = .withinWindow
+    plate.state = .active
     plate.wantsLayer = true
-    plate.layer?.cornerRadius = 19
-    plate.layer?.backgroundColor = ink.withAlphaComponent(0.96).cgColor
-    plate.layer?.borderColor = NSColor.white.withAlphaComponent(0.21).cgColor
-    plate.layer?.borderWidth = 1
-    mark.frame = CGRect(x: 18, y: 17, width: 62, height: 20)
-    mark.font = .systemFont(ofSize: 13, weight: .bold)
+    plate.layer?.cornerRadius = 16
+    plate.layer?.masksToBounds = true
+    plate.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.13).cgColor
+    plate.layer?.borderWidth = 0.7
+
+    statusDot.wantsLayer = true
+    statusDot.layer?.cornerRadius = 3.5
+    statusDot.layer?.backgroundColor = mint.cgColor
+    plate.addSubview(statusDot)
+
+    mark.frame = CGRect(x: 34, y: 18, width: 72, height: 22)
+    mark.font = .systemFont(ofSize: 11, weight: .semibold)
     mark.textColor = mint
-    line.frame = CGRect(x: 82, y: 16, width: 298, height: 22)
-    line.font = .systemFont(ofSize: 14, weight: .medium)
-    line.textColor = .white
-    line.lineBreakMode = .byTruncatingMiddle
+    mark.lineBreakMode = .byTruncatingTail
     plate.addSubview(mark)
+
+    line.frame = CGRect(x: 112, y: 17, width: 350, height: 24)
+    line.font = .systemFont(ofSize: 13, weight: .medium)
+    line.textColor = .labelColor
+    line.lineBreakMode = .byTruncatingMiddle
     plate.addSubview(line)
+
     caption.contentView = plate
+    caption.hasShadow = true
   }
+
   func say(_ status: String, _ text: String, hold: Bool = false) {
     expiry?.cancel()
     mark.stringValue = status
     line.stringValue = text
-    let p = NSEvent.mouseLocation
-    if let f = (NSScreen.screens.first(where: { $0.frame.contains(p) }) ?? NSScreen.main)?
+    let color: NSColor
+    switch status {
+    case "未执行": color = .systemOrange
+    case "推理": color = .systemPurple
+    case "预览": color = .systemYellow
+    default: color = mint
+    }
+    mark.textColor = color
+    statusDot.layer?.backgroundColor = color.cgColor
+    let mouse = NSEvent.mouseLocation
+    if let frame = (NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main)?
       .visibleFrame
     {
-      caption.setFrameOrigin(CGPoint(x: f.midX - 198, y: f.minY + 30))
+      caption.setFrameOrigin(CGPoint(x: frame.midX - 240, y: frame.minY + 28))
     }
     caption.orderFrontRegardless()
     if !hold {
       expiry = Task { [weak self] in
         try? await Task.sleep(for: .milliseconds(1850))
-        if !Task.isCancelled { self?.caption.orderOut(nil) }
+        guard !Task.isCancelled else { return }
+        self?.caption.orderOut(nil)
       }
     }
   }
+
   func move(
     to destination: CGPoint, click: Bool = false, draft: Bool = false, didDraw: (() -> Void)? = nil
   ) {
-    flight?.cancel()
+    let now = CACurrentMediaTime() * 1000
     let end = destination.flipped
-    let start = cursor.isVisible ? (last ?? NSEvent.mouseLocation) : NSEvent.mouseLocation
-    let distance = start.distance(to: end)
-    let duration =
-      NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-      ? 0 : min(145, max(55, distance / 9))
-    let t0 = Latency.now()
+    let wasVisible = cursor.isVisible
+    // Control clears a draft immediately before confirming a local action. Keep
+    // only its value-state handoff for 180 ms; the draft panel itself is already
+    // hidden and there is no extra timer or desktop dependency.
+    let handoff = draftHandoff.flatMap { candidate in
+      now - candidate.time <= 180 ? candidate : nil
+    }
+    let previous = wasVisible ? activeFlight : handoff?.flight
+    let previousTime = wasVisible ? now : (handoff?.time ?? now)
+    let oldSample = previous?.sample(at: previousTime)
+    let start = wasVisible
+      ? (oldSample?.position ?? last ?? NSEvent.mouseLocation)
+      : (handoff?.position ?? NSEvent.mouseLocation)
+    draftHandoff = nil
+    let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    let continuing = !reduced && wasVisible && activeFlight?.end == end
+      && now < (activeFlight?.ends ?? now)
+
+    flight?.cancel()
+    generation += 1
+    let token = generation
+    if !continuing {
+      pauseDisplayLink()
+      activeFlight = PointerMotion.makeFlight(
+        start: start, end: end, began: now, reduceMotion: reduced,
+        previous: previous, previousTime: previousTime)
+      lastTick = now
+      if !wasVisible { pointer.heading = handoff?.heading ?? naturalPointerAngle }
+    }
+    guard let activeFlight else { return }
+    reduceMotion = reduced
+
+    // A repeated draft for the same destination must not restart its easing.
+    // Confirmation changes semantics in place and starts its click pulse either
+    // at arrival, or immediately if that arrival has already happened.
+    let wasConfirmedClick = pointer.click && !pointer.draft
+    if click {
+      clickBegan = continuing && wasConfirmedClick ? clickBegan : max(now, activeFlight.ends)
+    } else {
+      clickBegan = nil
+    }
     pointer.draft = draft
     pointer.click = click
-    pointer.didDraw = didDraw
-    func show(_ progress: CGFloat) {
-      let u = 1 - pow(1 - progress, 3)
-      let p = CGPoint(
-        x: start.x + (end.x - start.x) * u,
-        y: start.y + (end.y - start.y) * u + min(distance * 0.11, 50) * sin(.pi * u))
-      cursor.setFrameOrigin(CGPoint(x: p.x - 48, y: p.y - 48))
-      pointer.progress = progress
-      pointer.needsDisplay = true
-      last = p
-    }
-    show(duration == 0 ? 1 : 0.025)
+    // Only the newest request owns the next real draw. In particular, a stale
+    // draft must never report the confirmed pointer's first draw.
+    pointer.drawCallbacks.removeAll()
+    if let didDraw { pointer.drawCallbacks.append(didDraw) }
+
+    show(at: now)
     if !cursor.isVisible { cursor.orderFrontRegardless() }
+    // orderFront can be the first time this panel has a valid content layout.
+    // Keep the real AppKit draw request live; never invoke didDraw from a timer.
+    pointer.needsDisplay = true
+    let animationEnd = PointerMotion.animationEnd(
+      flight: activeFlight, clickBegan: clickBegan, reduceMotion: reduced)
+    if animationEnd > now { startDisplayLink() }
+
+    let motionEnd = activeFlight.ends
+    let hold = draft ? 700.0 : 1050.0
+    // CADisplayLink is allowed not to fire for a hidden or detached view. These
+    // main-actor sleeps are only visual watchdog/lifetime work; they guarantee
+    // the final pose and cleanup without blocking or delaying desktop dispatch.
     flight = Task { [weak self] in
-      if duration > 0 {
-        while !Task.isCancelled {
-          let progress = min(1, (Latency.now() - t0) / duration)
-          show(progress)
-          if progress >= 1 { break }
-          try? await Task.sleep(for: .milliseconds(8))
-        }
+      let motionDelay = max(0, motionEnd - now)
+      if motionDelay > 0 {
+        try? await Task.sleep(for: .milliseconds(Int(ceil(motionDelay))))
       }
-      try? await Task.sleep(for: .milliseconds(draft ? 700 : 1050))
-      if !Task.isCancelled { self?.cursor.orderOut(nil) }
+      guard let self, !Task.isCancelled, self.generation == token else { return }
+      self.show(at: motionEnd)
+      let animationDelay = max(0, animationEnd - motionEnd)
+      if animationDelay > 0 {
+        try? await Task.sleep(for: .milliseconds(Int(ceil(animationDelay))))
+      }
+      guard !Task.isCancelled, self.generation == token else { return }
+      self.show(at: animationEnd)
+      self.pauseDisplayLink()
+      try? await Task.sleep(for: .milliseconds(Int(hold)))
+      guard !Task.isCancelled, self.generation == token else { return }
+      self.stopDisplayLink()
+      self.cursor.orderOut(nil)
+      self.last = nil
+      self.flight = nil
     }
   }
+
+  private func startDisplayLink() {
+    guard displayLink == nil else { return }
+    let link = pointer.displayLink(target: self, selector: #selector(displayTick(_:)))
+    // Ask for the smoothest available cadence only while something is moving.
+    // 60 Hz displays simply deliver their native maximum; sampling uses time.
+    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+    link.add(to: .main, forMode: .common)
+    displayLink = link
+  }
+
+  @objc private func displayTick(_ link: CADisplayLink) {
+    guard let activeFlight else {
+      pauseDisplayLink()
+      return
+    }
+    let now = CACurrentMediaTime() * 1000
+    show(at: now)
+    let end = PointerMotion.animationEnd(
+      flight: activeFlight, clickBegan: clickBegan, reduceMotion: reduceMotion)
+    if now >= end { pauseDisplayLink() }
+  }
+
+  private func show(at time: Double) {
+    guard let flight = activeFlight else { return }
+    let frame = PointerMotion.frame(
+      flight: flight, at: time, previousHeading: pointer.heading, previousTime: lastTick,
+      clickBegan: clickBegan, reduceMotion: reduceMotion)
+    pointer.heading = frame.heading
+    pointer.progress = frame.progress
+    pointer.clickProgress = frame.clickProgress
+    cursor.setFrameOrigin(CGPoint(x: frame.position.x - 48, y: frame.position.y - 48))
+    pointer.needsDisplay = true
+    last = frame.position
+    lastTick = time
+  }
+
+  private func pauseDisplayLink() {
+    displayLink?.invalidate()
+    displayLink = nil
+  }
+
+  private func stopDisplayLink() {
+    pauseDisplayLink()
+    activeFlight = nil
+    clickBegan = nil
+    lastTick = 0
+  }
+
   func number(_ targets: [Target]) {
     clearLabels()
     for screen in NSScreen.screens {
       let panel = FloatingPanel(size: screen.frame.size)
       let view = BadgeView(frame: CGRect(origin: .zero, size: screen.frame.size))
-      for t in targets where screen.frame.contains(t.center.flipped) {
-        let p = t.center.flipped
-        var loc = CGPoint(
-          x: min(max(0, p.x - screen.frame.minX - 12), screen.frame.width - 40),
-          y: min(max(0, p.y - screen.frame.minY - 8), screen.frame.height - 21))
-        while view.badges.contains(where: { abs(loc.x - $0.0.x) < 30 && abs(loc.y - $0.0.y) < 17 })
-          && loc.y > 20
-        { loc.y -= 21 }
-        view.badges.append((loc, String(t.id)))
+      for target in targets where screen.frame.contains(target.center.flipped) {
+        let point = target.center.flipped
+        var location = CGPoint(
+          x: min(max(0, point.x - screen.frame.minX - 12), screen.frame.width - 48),
+          y: min(max(0, point.y - screen.frame.minY - 9), screen.frame.height - 23))
+        while view.badges.contains(where: {
+          abs(location.x - $0.0.x) < 31 && abs(location.y - $0.0.y) < 20
+        }) && location.y > 23 {
+          location.y -= 23
+        }
+        view.badges.append((location, String(target.id)))
       }
       guard !view.badges.isEmpty else { continue }
       panel.contentView = view
@@ -211,28 +445,50 @@ private final class BadgeView: NSView {
     }
     labelExpiry = Task { [weak self] in
       try? await Task.sleep(for: .seconds(10))
-      if !Task.isCancelled { self?.clearLabels() }
+      guard !Task.isCancelled else { return }
+      self?.clearLabels()
     }
   }
+
   func clearLabels() {
     labelExpiry?.cancel()
+    labelExpiry = nil
     labels.forEach { $0.orderOut(nil) }
     labels.removeAll()
   }
+
   func clearDraft() {
     if pointer.draft {
+      let now = CACurrentMediaTime() * 1000
+      if let position = activeFlight?.sample(at: now).position ?? last {
+        draftHandoff = (position, pointer.heading, activeFlight, now)
+      }
+      generation += 1
       flight?.cancel()
+      flight = nil
+      stopDisplayLink()
+      pointer.drawCallbacks.removeAll()
       cursor.orderOut(nil)
+      last = nil
+    } else {
+      draftHandoff = nil
     }
   }
+
   func clear() {
     trailExpiry?.cancel()
     previous?.orderOut(nil)
     previous = nil
     flight?.cancel()
+    flight = nil
     expiry?.cancel()
+    generation += 1
+    draftHandoff = nil
+    stopDisplayLink()
+    pointer.drawCallbacks.removeAll()
     cursor.orderOut(nil)
     caption.orderOut(nil)
+    last = nil
     clearLabels()
   }
 }

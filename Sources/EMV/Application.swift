@@ -19,34 +19,52 @@ import VoiceCore
     shortcuts = Shortcuts(controller)
     let content = NSHostingView(rootView: Dashboard(c: controller))
     let w = NSWindow(
-      contentRect: CGRect(x: 0, y: 0, width: 628, height: 630),
-      styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-    w.title = "EMV · Everything My Voice"
-    w.appearance = NSAppearance(named: .darkAqua)
+      contentRect: CGRect(x: 0, y: 0, width: 740, height: 720),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+    w.title = "EMV"
+    w.subtitle = "语音操作"
+    w.contentMinSize = NSSize(width: 680, height: 620)
+    w.tabbingMode = .disallowed
     w.contentView = content
     w.isReleasedWhenClosed = false
-    w.center()
+    _ = w.setFrameAutosaveName("EMV.MainWindow")
+    if !w.setFrameUsingName("EMV.MainWindow") { w.center() }
     panel = w
     controller.mainWindow = w
     if !CommandLine.arguments.contains("--menu-only") { show() }
   }
   func icon() {
-    item?.button?.image = NSImage(
-      systemSymbolName: controller.listening ? "mic.fill" : "waveform",
-      accessibilityDescription: "EMV")
-    item?.button?.title = controller.listening ? " 录音中" : " EMV"
+    let awaiting = controller.awaitingApproval
+    let listening = controller.listening
+    let symbol = awaiting ? "hand.raised.fill" : listening ? "mic.fill" : "waveform"
+    item?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "EMV")
+    item?.button?.title = awaiting ? " 待确认" : listening ? " 聆听中" : " EMV"
     item?.button?.imagePosition = .imageLeft
+    if awaiting {
+      item?.button?.toolTip = listening
+        ? "EMV 等待操作确认，仍在聆听；按 ⌃⌥Esc 停止"
+        : "EMV 等待操作确认；按 ⌃⌥Esc 停止"
+    } else {
+      item?.button?.toolTip = listening ? "EMV 正在聆听；按 ⌃⌥Esc 停止" : "EMV 语音操作"
+    }
   }
   func menuNeedsUpdate(_ menu: NSMenu) {
     controller.refresh()
+    icon()
     menu.removeAllItems()
+    let status = NSMenuItem(
+      title: controller.awaitingApproval ? "等待操作确认" : controller.listening ? "正在聆听" : controller.working ? "正在执行" : controller.canDrive ? "桌面控制已启用" : "当前为预览模式",
+      action: nil, keyEquivalent: "")
+    status.isEnabled = false
+    menu.addItem(status)
+    menu.addItem(.separator())
     func row(_ text: String, _ selector: Selector) {
       let i = NSMenuItem(title: text, action: selector, keyEquivalent: "")
       i.target = self
       menu.addItem(i)
     }
     row("打开 EMV", #selector(show))
-    row("模型设置…", #selector(settings))
+    row("模型与隐私设置…", #selector(settings))
     row("打开练习任务清单", #selector(taskList))
     menu.addItem(.separator())
     row(controller.live ? "停止聆听     ⌃⌥L" : "连续聆听     ⌃⌥L", #selector(live))

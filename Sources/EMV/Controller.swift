@@ -277,7 +277,7 @@ struct Measurements {
       do {
         guard session == token, listening, !Task.isCancelled else { return }
         if shareLabels || isLab { Network.warmPlanner(planner) }
-        let audio = try mic.open { [weak self] value, tail in
+        let audio = try mic.open(fence: fence) { [weak self] value, tail in
           Task { @MainActor in
             guard self?.session == token else { return }
             self?.meter = min(1, value * 3)
@@ -756,10 +756,10 @@ struct Measurements {
     }
     let clicking: Bool
     if case .click = action { clicking = true } else { clicking = false }
-    func draw() {
-      if let previousTarget { overlay.trail(at: previousTarget.center) }
+    func draw(click: Bool = false, markPrevious: Bool = true) {
+      if markPrevious, let previousTarget { overlay.trail(at: previousTarget.center) }
       if metric.pointer == nil { metric.pointer = Latency.now() - metric.origin }
-      overlay.move(to: position, click: clicking) { [weak self] in
+      overlay.move(to: position, click: click) { [weak self] in
         guard let self, self.command == id, self.metric.draw == nil else { return }
         self.metric.draw = Latency.now() - self.metric.origin
       }
@@ -798,6 +798,7 @@ struct Measurements {
           throw Problem("请回到练习区")
         }
         // Deliver the same AppKit action as a press, without NSButton's blocking animation.
+        draw(click: true, markPrevious: false)
         guard b.sendAction(b.action, to: b.target) else { throw Problem("练习控件未响应") }
       case .type(let s): labText = s
       case .scroll(let dy): labCount = max(0, labCount + (dy > 0 ? 1 : -1))
@@ -827,7 +828,7 @@ struct Measurements {
         route += " · 启动"
       default:
         let delivery = try await Desktop.dispatch(action, scene, point: position) {
-          if !shown { draw() }
+          draw(click: clicking, markPrevious: !shown)
         }
         if let t = delivery.sent, metric.dispatched == nil, command == id {
           metric.dispatched = t - metric.origin
@@ -867,8 +868,10 @@ struct Measurements {
   func confirm(_ text: String) async -> Bool {
     await withCheckedContinuation { continuation in
       self.awaiting = continuation
+      objectWillChange.send()
+      statusChanged?()
       let panel = NSPanel(
-        contentRect: NSRect(x: 0, y: 0, width: 440, height: 128),
+        contentRect: NSRect(x: 0, y: 0, width: 460, height: 190),
         styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView], backing: .buffered,
         defer: false)
       panel.titleVisibility = .hidden
@@ -877,18 +880,9 @@ struct Measurements {
       panel.level = .floating
       panel.hidesOnDeactivate = false
       panel.isReleasedWhenClosed = false
+      // Pure presentation binding: approval state, timeout and dispatch remain here.
       panel.contentView = NSHostingView(
-        rootView:
-          VStack(alignment: .leading, spacing: 12) {
-            Text("EMV  ·  确认这次操作").font(.headline)
-            Text(text).lineLimit(1).truncationMode(.middle)
-            HStack {
-              Text("15 秒后取消").foregroundStyle(.secondary)
-              Spacer()
-              Button("取消") { self.resolve(false) }
-              Button("确认操作") { self.resolve(true) }.buttonStyle(.borderedProminent)
-            }
-          }.padding(20).frame(width: 440, height: 128))
+        rootView: ApprovalView(text: text, resolve: { accepted in self.resolve(accepted) }))
       panel.center()
       panel.orderFrontRegardless()
       approvalPanel = panel
@@ -899,11 +893,16 @@ struct Measurements {
     }
   }
   func resolve(_ accepted: Bool) {
+    let wasAwaiting = awaiting != nil
     approvalTimeout?.cancel()
     approvalTimeout = nil
     approvalPanel?.orderOut(nil)
     approvalPanel = nil
     awaiting?.resume(returning: accepted)
     awaiting = nil
+    if wasAwaiting {
+      objectWillChange.send()
+      statusChanged?()
+    }
   }
 }
