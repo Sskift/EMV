@@ -31,14 +31,17 @@ public enum Spoken {
       !s.contains(where: { "!?？！；;：:“”\"‘’「」@<>".contains($0) }),
       !Router.requiresApproval(s)
     else { return false }
-    return !blocked.found(in: s.lowercased()) && !ScreenText.credentialLike(s, digits: 4, token: 24)
+    let lower = s.lowercased()
+    return !blocked.found(in: lower) && !Router.refusals.found(in: lower)
+      && !ScreenText.credentialLike(s, digits: 4, token: 24)
   }
 
   private static let blocked = Literals([
     "输入", "键入", "填写", "粘贴", "打字", "听写", "发送", "回复", "密码", "密钥", "验证码", "口令", "剪贴板",
     "然后", "接着", "随后", "不对", "不要", "先别", "取消", "算了", "不必", "停下", "先停", "别点", "停止",
     "type ", "type:", "write ", "paste", "dictate", "password", "secret", "bearer", "token",
-    "cancel", "stop", "don't", "do not",
+    "cancel", "stop", "don't", "do not", "don’t", "dont click", "dont open",
+    "不想", "不希望", "不需要", "不打算", "先不", "现在别", "不点", "不切换", "不打开", "不显示", "不执行",
   ])
 }
 

@@ -2,6 +2,7 @@
 
 import collections
 import csv
+import plistlib
 import re
 import statistics
 import tempfile
@@ -9,7 +10,13 @@ from pathlib import Path
 
 import model_report as models
 import overlap_report as audit
-from overlap_benchmark import command, grade
+from overlap_benchmark import command, grade, supports_protocol
+
+version = plistlib.loads((audit.DATA.parents[1] / "Info.plist").read_bytes())["CFBundleShortVersionString"]
+assert all(supports_protocol(version, batch) for batch in range(1, 21))
+assert supports_protocol("0.4.0", 8) and not supports_protocol("0.4.0", 9)
+assert not supports_protocol("unknown", 1) and not supports_protocol(version, 21)
+assert not supports_protocol(version, 0)
 
 raw = models.records("overlap")
 rows = audit.read()

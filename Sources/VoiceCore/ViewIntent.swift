@@ -40,7 +40,8 @@ public enum ViewIntent {
       ["未完成", "待完成", "没做完", "还没做完", "还没有做完", "没有做完", "尚未完成", "还没完成", "还没有完成"], open, done, [.tasks])
     add(["已完成", "已经完成", "已做完", "做完", "已经做完"], done, open, [.tasks])
     add(["未读", "没读", "没读过", "还没读", "还没读过", "没有读过", "还没有读过"], unread, read, [.mail])
-    add(["已读", "读过", "已经读过", "已经看过"], read, unread, [.mail])
+    add(["我还没读过", "我还没有读过", "我没读过", "我没有读过"], unread, read, [.mail])
+    add(["已读", "读过", "已经读过", "已经看过", "我已经读过", "我读过"], read, unread, [.mail])
     add(
       ["星标", "带星标", "打了星号", "打了星标", "已加星标", "已标星", "加了星标"], starred, all.union(done).union(unread),
       [.tasks, .mail, .other])
@@ -69,6 +70,18 @@ public enum ViewIntent {
 
   private static func predicate(_ raw: String) -> (word: String, tab: Bool, section: Topic?)? {
     var s = Spoken.key(raw)
+    // A single ASR-added terminal mark can finish an explicit polite
+    // imperative. Do not normalize questions in general or change the
+    // strict equality used by the speculative network planner.
+    if s == raw.trimmingCharacters(in: .whitespacesAndNewlines) {
+      if (s.last == "!" || s.last == "！") && (s.hasPrefix("请") || s.hasPrefix("麻烦")) {
+        s.removeLast()
+      } else if (s.last == "?" || s.last == "？")
+        && (s.hasPrefix("能不能帮我") || s.hasPrefix("可以帮我"))
+      {
+        s.removeLast()
+      }
+    }
     guard (3...48).contains(s.count),
       s.unicodeScalars.allSatisfy({
         (0x4e00...0x9fff).contains($0.value)
@@ -176,18 +189,29 @@ public enum ViewIntent {
   static func deferDraft(_ raw: String, in targets: [Target]) -> Bool {
     var s = raw.filter { !"，,".contains($0) }
     if s.hasSuffix("的") { s.removeLast() }
-    if (try? resolve(s, in: targets)) != nil { return true }
-    if let p = predicate(s), !p.tab,
-      filters.keys.contains(where: { $0.hasPrefix(p.word) && $0 != p.word })
-    {
+    do {
+      if try resolve(s, in: targets) != nil { return true }
+    } catch {
+      // A duplicate or unusable target must not become a draft request.
       return true
+    }
+    guard let p = predicate(s), !p.tab else { return false }
+    if filters.keys.contains(where: { $0.hasPrefix(p.word) && $0 != p.word }) { return true }
+    // "切到设置选项" is normally followed by 卡. Preserve the draft budget
+    // until the complete tab name and noun are known. This cannot press it.
+    if p.word.hasSuffix("选项") || p.word.hasSuffix("选") || p.word.hasSuffix("标") {
+      return targets.contains { item in
+        item.role == "AXTab" && Branches.allowed(item)
+          && (p.word == item.name + "选项" || p.word == item.name + "选" || p.word == item.name + "标")
+      }
     }
     return false
   }
 
   /// Skip speculative network work only when ALL proposed completions are
-  /// already local. These comparisons cannot authorize an action. The final
-  /// transcript must resolve independently against the current controls.
+  /// already local or will be rejected for ambiguity. These comparisons
+  /// cannot authorize an action. The final transcript must resolve
+  /// independently against the current controls.
   static func covers(_ proposal: Proposal, in targets: [Target]) -> Bool {
     let lines: [String]
     switch proposal.source {
@@ -195,7 +219,10 @@ public enum ViewIntent {
     case .branches: lines = proposal.groups.flatMap { $0 }
     case .exact, .phrases, .alternatives: lines = [proposal.text] + proposal.alternatives
     }
-    return !lines.isEmpty && lines.allSatisfy { (try? resolve($0, in: targets)) != nil }
+    return !lines.isEmpty
+      && lines.allSatisfy { line in
+        do { return try resolve(line, in: targets) != nil } catch { return true }
+      }
   }
 
   public static func needsClickReview(

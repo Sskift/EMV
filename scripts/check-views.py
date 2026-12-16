@@ -22,6 +22,8 @@ import fence_baseline
 import local_selector as selectors
 import local_trials as trials
 import replay_drafts
+import route_replay
+import router_baseline
 import stream_holdout
 import view_drafts
 import view_report as report
@@ -32,7 +34,7 @@ BIN = vb.ROOT / ".build"
 
 def f(row, key):
     v = float(row[key])
-    assert math.isfinite(v), (row["id"], key)
+    assert math.isfinite(v), (row.get("id", row.get("version")), key)
     return v
 
 
@@ -148,17 +150,27 @@ def local_pair():
     assert used == 16
 
 
-def routes(proc, sync):
+def routes(proc, sync, *, current=False):
     keys = "id mode truth scene want text route review action outcome".split()
-    for mode, n in [("text", 448), ("archive", 115)]:
+    modes = [] if current else [("text", 448), ("archive", 115)]
+    for mode, n in modes:
         a = report.load(mode)
         b = list(vb.tests(SimpleNamespace(mode=mode), proc, sync))
         assert len(a) == len(b) == n
-        for saved, current in zip(a, b):
-            same(saved, current, *keys)
-    for name in ["sense", "para", "qwen", "qwen-no-vocabulary"]:
+        for saved, replayed in zip(a, b):
+            same(saved, replayed, *keys)
+    inputs = ["qwen-current"] if current else ["sense", "para", "qwen", "qwen-no-vocabulary"]
+    for name in inputs:
         paced = name != "qwen-no-vocabulary"
         saved = report.load(name)
+        if current:
+            prior = report.load("qwen")
+            assert len(saved) == len(prior) == 168
+            for old, new in zip(prior, saved):
+                same(new, old, "id", "text", "mode", "truth", "audio_ms")
+                assert new["outcome"] in {"correct", "no_press", "abstain"}
+                if old["action"]:
+                    same(new, old, "action", "review")
         items = list(vb.manifest())
         assert len(saved) == len(items) == 168
         rng = random.Random(20161217)
@@ -184,7 +196,9 @@ def routes(proc, sync):
                     check_clock(row, ("first_ms", "second_ms", "done_ms"))
             else:
                 assert all(not row[k] for k in ("voiced_final_ms", "first_ms", "done_ms"))
-    print("PASS 1235 offline routing decisions including original controls, roles and review state")
+    print(
+        "PASS", "168 current ASR" if current else "1235 historical", "routing decisions and review state"
+    )
 
 
 def rankers():
@@ -328,15 +342,32 @@ def main():
     negative(rows)
     local_pair()
     print("PASS 104 paired and unpaired cloud receipts, caps and malformed-input rejection")
-    proc = vb.host()
-    try:
-        sync = vb.offset(proc)
-        routes(proc, sync)
-        rankers()
+    release = report.load("release-cost")
+    assert len(release) == 16
+    for i, row in enumerate(release):
+        batch, order = divmod(i, 2)
+        version = "0.5.0" if batch % 2 == order else "0.5.1"
+        assert (int(row["batch"]), int(row["order"]), row["version"]) == (batch + 1, order + 1, version)
+        assert int(row["targets"]) == 100 and int(row["n"]) == 1000
+        assert 0 < f(row, "p50_ms") <= f(row, "p95_ms") and f(row, "cold_ms") > 0
+    rankers()
+    with route_replay.local_host(BIN / "view-bench") as (proc, sync):
+        routes(proc, sync, current=True)
         votes(proc, sync)
-    finally:
-        proc.stdin.close()
-        assert proc.wait(timeout=6) == 0
+    with tempfile.TemporaryDirectory() as tmp:
+        old = Path(tmp)
+        router_baseline.build(old)
+        with route_replay.local_host(old / "view-bench") as (proc, sync):
+            routes(proc, sync)
+            votes(proc, sync)
+        comparisons = route_replay.compare(old / "view-bench", BIN / "view-bench")
+        verify("route-changes", route_replay.changes(comparisons))
+        verify("route-summary", route_replay.summary(comparisons))
+        print("PASS 1329 old/current routes, no lost correct actions or reduced review")
+        verify("trigger-before-050", replay_drafts.evaluate(old / "trace-trigger", previous=True))
+        verify("trigger-after-050", replay_drafts.evaluate(old / "trace-trigger"))
+        verify("schedule-050", report.schedules(old / "trace-trigger"))
+    verify("paths-summary", report.paths())
     verify("tasks-summary", report.table())
     verify("pairs-summary", report.pairs())
     verify("trigger-before", replay_drafts.evaluate(BIN / "trace-trigger", previous=True))

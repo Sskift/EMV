@@ -93,9 +93,43 @@ def table():
             yield describe("doubao-" + group + "-" + mode, cohort)
     for mode in ["serial", "predict"]:
         yield describe("qwen-deepseek-" + mode, [r for r in load("qwen-deepseek") if r["mode"] == mode])
-    for name in ["sense", "para", "qwen", "dual-mlx", "stream-control"]:
+    for name in ["sense", "para", "qwen", "dual-mlx", "stream-control", "qwen-current"]:
         final = "voiced_final" if name in {"dual-mlx", "stream-control"} else "voiced_final_ms"
         yield describe(name, load(name), "first_ms", "done_ms", final)
+
+
+def paths():
+    """Partition the measured hybrid arm by the source of the actual decision.
+
+    The draft count includes requests that were abandoned. A final local
+    choice may still have incurred network traffic. The planner, correct and
+    all rows are subtotals and must never be summed with the leaf rows.
+    """
+    rows = [r for r in load("doubao") if r["strategy"] == "predict"]
+    assert len(rows) == 58 and len({r["id"] for r in rows}) == len(rows)
+    positive = [r for r in rows if r["want"] != "-"]
+    hit = [r for r in positive if r["action"] == r["want"]]
+    remote = [r for r in hit if r["status"] == "planner"]
+    local = [r for r in hit if r["status"] == "view"]
+    assert len(hit) == len(remote) + len(local)
+    assert all(bool(r["model_ms"]) == (r in remote) for r in hit)
+    categories = {"branches", "exact", "final"}
+    assert all(r["source"] in categories for r in remote)
+    for label, part in [
+        ("all", rows),
+        ("correct", hit),
+        ("local", local),
+        ("planner", remote),
+        *((source, [r for r in remote if r["source"] == source]) for source in sorted(categories)),
+        ("miss", [r for r in positive if not r["action"] or r["action"] != r["want"]]),
+        ("negative", [r for r in rows if r["want"] == "-"]),
+    ]:
+        yield dict(
+            describe(label, part),
+            zero_model_requests=sum(int(r["calls"]) == 0 for r in part),
+            precomputed=sum(bool(r["model_ms"]) and float(r["residual"]) == 0 for r in part),
+            first_content_p95=q(data([r for r in part if r in hit], "ttft"), 95),
+        )
 
 
 def pairs():
@@ -200,7 +234,7 @@ def sweep(raw):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
-        "summary", choices=["tasks", "pairs", "schedule", "sweep"], nargs="?", default="tasks"
+        "summary", choices=["tasks", "pairs", "paths", "schedule", "sweep"], nargs="?", default="tasks"
     )
     p.add_argument("--samples", type=Path)
     a = p.parse_args()
@@ -209,6 +243,8 @@ def main():
             p.error("--samples must contain the fixture directory")
         raw = subprocess.check_output([vb.ROOT / ".build/sweep-turns", a.samples / "fixture"])
         rows = sweep(raw)
+    elif a.summary == "paths":
+        rows = paths()
     elif a.summary == "schedule":
         rows = schedules(vb.ROOT / ".build/trace-trigger")
     else:

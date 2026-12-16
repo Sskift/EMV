@@ -146,14 +146,20 @@ public enum Router {
   }
   /// A remote model may select the insert operation, never generate keystrokes.
   public static func quotedInput(_ s: String) -> String? {
+    quotedSegments(s)?.literal
+  }
+  private static func quotedSegments(_ s: String) -> (literal: String, command: String)? {
     guard s.contains("\"") || s.contains("“") || s.contains("”") else { return nil }
     let normalized = s.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(
       of: "”", with: "\"")
     let chunks = normalized.components(separatedBy: "\"")
-    guard chunks.count == 3, safeText(chunks[1]),
-      ["输入", "键入", "type ", "填写"].contains(where: { normalized.lowercased().contains($0) })
+    guard chunks.count == 3, safeText(chunks[1]) else { return nil }
+    // A verb contained only in the quote is not an instruction to type.
+    let command = chunks[0] + " " + chunks[2]
+    let outside = command.lowercased()
+    guard ["输入", "键入", "type ", "填写"].contains(where: { outside.contains($0) })
     else { return nil }
-    return chunks[1]
+    return (chunks[1], command)
   }
   public static func matches(_ s: String, in targets: [Target]) -> [Target] {
     let t = token(s)
@@ -227,35 +233,47 @@ public enum Router {
   public static func route(_ text: String, in targets: [Target] = []) throws -> Action? {
     try classify(text, targets: targets, interim: false)
   }
+  // Refusing an action is different from mentioning a negative state, such
+  // as unread mail. These are unambiguous first-person refusals or requests
+  // to desist. Never search a dictation payload for a veto.
+  static let refusals = Literals([
+    "我不想", "我不要", "我不需要", "我不希望", "我不打算", "我又不想", "还是不想", "还是不需要",
+    "千万别", "千万不要", "可别点", "别帮我", "我说别", "我说不要", "我让你别", "不想要了",
+    "idon'twant", "idontwant", "idonotwant", "pleasedontclick",
+  ])
+
+  private static let refusalStarts = Dictionary(
+    grouping: [
+      "不要", "先别", "先不", "别", "暂时别", "不用", "不必", "不许", "停止操作", "取消操作", "donot",
+      "don't", "dontclick", "dontopen", "idon'twant", "idontwant", "idonotwant",
+      "不想", "不希望", "不需要", "不打算", "我不想", "我不要", "我不希望", "我不需要", "我不打算",
+      "暂时不", "千万别", "千万不要", "现在不要", "现在别", "我先不",
+      "不点", "不按", "不切换", "不打开", "不显示", "不执行", "不播放", "不滚动", "不输入",
+    ], by: { $0.first! })
+  private static let corrections = Literals([
+    "不对", "说错了", "点错了", "算了", "先别", "不要点", "别点", "先不要", "还是不要", "别操作", "取消操作", "停一下", "不要了",
+    "别再", "不要再", "别继续", "别动", "我说错", "先停", "先等", "停止操作", "取消点击", "撤销指令", "等一下", "算啦", "不点了",
+    "不需要了", "我改主意了", "actuallydon't", "waitdon't", "nevermind",
+  ])
+
   private static func classify(_ text: String, targets: [Target], interim: Bool) throws -> Action? {
     let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let s = requestToken(original)
     if let hit = simple[s] { return hit }
-    // Veto explicit negative commands before any remote planning. A dictation
-    // beginning with "输入" remains a literal even when its contents are negative.
-    if [
-      "不要", "先不要", "先别", "先不", "别", "暂时别", "暂时不要", "别再", "不用", "不必", "不许", "停止操作", "取消操作", "donot",
-      "don't", "don’t", "dontclick",
-    ]
-    .contains(where: { s.hasPrefix($0) }) {
+    if let head = s.first, let terms = refusalStarts[head], terms.contains(where: s.hasPrefix) {
       return .stop
     }
-    // Corrections and late vetoes cannot be turned into a single click.
-    // Dictated text stays literal.
-    if !["输入", "键入", "type "].contains(where: { original.lowercased().hasPrefix($0) }),
-      quotedInput(original) == nil,
-      [
-        "不对", "说错了", "点错了", "算了", "先别", "不要点", "别点", "先不要", "还是不要", "别操作", "取消操作", "停一下", "不要了",
-        "别再", "不要再", "别继续", "别动", "我说错", "先停", "先等", "停止操作", "取消点击", "撤销指令", "等一下", "算啦", "不点了",
-        "不需要了", "我改主意了",
-        "never mind", "actuallydon't", "waitdon't", "nevermind",
-      ]
-      .contains(where: { s.contains($0) })
+    // Direct dictation remains literal. For a compound instruction, ignore
+    // only the quoted payload so a correction *after* it still cancels.
+    if !["输入", "键入", "type "].contains(where: { original.lowercased().hasPrefix($0) }) {
+      let command = quotedSegments(original).map { requestToken($0.command) } ?? s
+      if refusals.found(in: command) || corrections.found(in: command)
         || ["取消", "停下", "暂停", "停止", "不要"].contains(where: {
-          s.hasSuffix($0) && query(original)?.label != $0
+          command.hasSuffix($0) && query(original)?.label != $0
         })
-    {
-      return .stop
+      {
+        return .stop
+      }
     }
     if original.contains(where: { "然接随再".contains($0) }),
       NavigationPair.repeatedDestination(original)

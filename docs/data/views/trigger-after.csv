@@ -45,7 +45,7 @@ Ti35,negative,predict,veto,0,0,0
 Ti07,views,predict,view,0,0,0
 Ti07,views,serial,view,0,0,0
 Ti45,negative,predict,veto,0,0,0
-Ti27,views,predict,view,1,0,0
+Ti27,views,predict,view,0,0,0
 Ti06,views,predict,view,0,0,0
 Ti09,views,predict,view,0,0,0
 Ti09,views,serial,view,0,0,0
@@ -61,11 +61,11 @@ Ti19,views,predict,view,0,0,0
 Ti19,views,serial,view,0,0,0
 Ti28,views,predict,view,0,0,0
 Ti29,negative,predict,veto,0,0,0
-Ti53,negative,predict,reject,1,0,0
+Ti53,negative,predict,reject,0,0,0
 Ti25,views,predict,view,0,0,0
 Ti25,views,serial,view,0,0,0
-Ti37,negative,predict,exact,2,0,6.756
-Ti13,views,predict,final,0,1,0
+Ti37,negative,predict,veto,0,0,0
+Ti13,views,predict,view,0,0,0
 Ti15,views,predict,final,0,1,0
 Ti39,negative,predict,final,0,1,0
 Ti22,views,serial,exact,1,0,10.049
@@ -84,7 +84,7 @@ Ti04,views,predict,view,0,0,0
 Ti24,views,predict,view,0,0,0
 Ti20,views,serial,view,0,0,0
 Ti20,views,predict,view,0,0,0
-Ti18,views,predict,final,0,1,0
+Ti18,views,predict,view,0,0,0
 Ti12,views,predict,view,0,0,0
 Ti02,views,predict,exact,2,0,87.741
 Q01,qwen,predict,branches,1,0,1263.927

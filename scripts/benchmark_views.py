@@ -79,9 +79,9 @@ def offset(proc):
     return (hi + lo) / 2
 
 
-def host():
+def host(binary=None):
     return subprocess.Popen(
-        [ROOT / ".build/view-bench"],
+        [binary if binary is not None else ROOT / ".build/view-bench"],
         text=True,
         encoding="utf-8",
         stdin=subprocess.PIPE,

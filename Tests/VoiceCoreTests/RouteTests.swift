@@ -27,6 +27,40 @@ final class RouteTests {
     for text in ["别点击搜索", "不要点击增加。", "请先不要往下翻", "Don't click Search", "Do not open this"] {
       equal(try Router.route(text, in: list), .stop)
     }
+    for prefix in ["我不想", "我不希望", "我不要", "我先不", "暂时不", "千万别", "请不要", "请帮我先别"] {
+      for action in ["看昨天的日程", "点击搜索", "打开网页", "播放下一首", "切换到活动标签页"] {
+        let text = prefix + action + "。"
+        equal(try Router.preview(text, in: list), .stop)
+        equal(try Router.route(text, in: list), .stop)
+        equal(try Router.route("输入" + text, in: list), .type(text))
+      }
+    }
+    for text in [
+      "我不想看昨天的日程。", "先显示昨天的日程，我又不想看了", "点击搜索，千万别点", "请，我，不想看",
+      "别帮我翻页", "I don’t want to click", "I don't want to open that", "I do not want this",
+      "请暂时不要打开", "现在别播放下一首", "不打开窗口", "我不想输入“今天”",
+    ] {
+      equal(try Router.preview(text, in: list), .stop)
+      equal(try Router.route(text, in: list), .stop)
+    }
+    for t in ["查看还没读过的邮件", "我想看看别人共享给我的文档", "不坐车了，帮我看步行路线", "看未完成的事项"] {
+      isNil(try Router.route(t, in: list))
+    }
+    equal(try Router.route("输入我不需要这段话"), .type("我不需要这段话"))
+    equal(try Router.route("type I don't want to"), .type("I don't want to"))
+    isNil(try Router.route("选中搜索框，输入“我不想看了”", in: list))
+    for payload in ["算了", "我不想看了", "先别点", "暂停", "wait, don't"] {
+      let phrase = "选中搜索框，输入“" + payload + "”"
+      isNil(try Router.route(phrase, in: list))
+      equal(Router.quotedInput(phrase), payload)
+      for ending in ["，算了", "，我不想输入了", "，取消操作", "，别继续", "，先停", "，停止"] {
+        equal(try Router.preview(phrase + ending, in: list), .stop)
+        equal(try Router.route(phrase + ending, in: list), .stop)
+      }
+    }
+    isNil(Router.quotedInput("找名叫“输入文字”的文件"))
+    equal(Router.quotedInput("请把“明天”输入到搜索框"), "明天")
+    equal(Router.quotedInput("select search then type “ok”"), "ok")
     equal(try Router.route("输入不要点击", in: list), .type("不要点击"))
     equal(try Router.route("指向，搜索，指向搜索。", in: list), .point(1))
     expectError(try Router.route("点击 击。", in: list))

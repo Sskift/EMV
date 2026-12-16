@@ -19,6 +19,38 @@ import VoiceCore
   let mail = [target(12, "未读"), target(7, "已读")]
   equal(try ViewIntent.resolve("麻烦看看已经读过的通知", in: mail), .click(7))
   equal(try ViewIntent.resolve("我想查看那些没读过的消息", in: mail), .click(12))
+  equal(try ViewIntent.resolve("查看我还没读过的邮件。", in: mail), .click(12))
+  equal(try ViewIntent.resolve("显示我读过的邮件", in: mail), .click(7))
+  equal(try ViewIntent.resolve("能不能帮我列出今天的事项？", in: labels), .click(8))
+  equal(try ViewIntent.resolve("可以帮我列出昨天的日程?", in: labels), .click(6))
+  equal(try ViewIntent.resolve("请只看未完成的事项！", in: labels), .click(1))
+  equal(try ViewIntent.resolve("麻烦只看已完成的项目!", in: labels), .click(11))
+  // ASR punctuation affects final parsing only. A speculative plan must never
+  // infer that an ambiguous question mark matches an earlier transcript.
+  for phrase in [
+    "看看今天的事项？", "只看未完成的事项！", "请看今天的事项？", "可以帮我列出昨天的日程??",
+    "能不能帮我列出今天的事项？！", "能不能帮我列出今天的事项？。", "能不能帮我列出今天的事项吗？",
+    "能不能帮我看昨天还是今天的事项？", "能不能帮我列出今天和明天的事项？",
+    "能不能帮我列出今天的事项，然后删除？", "请只看未完成的事项！不对", "请只看已完成的项目！！",
+    "请别列出今天的事项！", "请列出今天的事项！。", "我不想列出今天的事项!",
+    "能不能帮我列出今天的事项？点击昨天", "请只看未完成的事项！然后点击付款",
+  ] {
+    isNil(try ViewIntent.resolve(phrase, in: labels))
+  }
+  for phrase in [
+    "查看我们都没读过的邮件", "显示我朋友还没读过的邮件", "查看我还没读过的事项",
+    "查看我还没读过的的邮件，邮件邮件。", "显示我昨天读过的邮件", "我不要查看我已经读过的邮件",
+  ] {
+    isNil(try ViewIntent.resolve(phrase, in: mail))
+  }
+  for phrase in ["我不想看昨天的日程", "我不要点击搜索", "我不需要查看昨天的日程", "我不希望切换到其他标签页"] {
+    no(Spoken.eligible(phrase))
+    var words = RecentPhrases()
+    words.record(phrase, now: 100)
+    isNil(words.continuation("我不", now: 200))
+  }
+  no(Spoken.eligible("能不能帮我列出今天的事项？"))
+  no(Spoken.eligible("请只看未完成的事项！"))
   let mixed = labels + [target(71, "未读"), target(72, "已读"), target(73, "周视图"), target(74, "月视图")]
   equal(try ViewIntent.resolve("把日历切换到周视图", in: mixed), .click(73))
   equal(try ViewIntent.resolve("把邮件列表切换到未读", in: mixed), .click(71))
@@ -80,6 +112,20 @@ import VoiceCore
     calls.append(p)
     return PlanTimes(Step(.click(4)), start: 0, first: 1, end: 2)
   }
+  let avoiding = Overlap(.predict, policy: .selective)
+  for text in ["切到资源选项", "切到资源选项卡"] {
+    avoiding.offer(text, targets: app, predicted: nil, operation: model)
+  }
+  equal(avoiding.launches, 0)
+  avoiding.cancel()
+  let duplicate = Overlap(.predict, policy: .selective)
+  let ambiguous = mail + [target(92, "未读")]
+  for s in ["查看", "查看未", "查看未读邮件"] {
+    duplicate.offer(s, targets: ambiguous, predicted: nil, operation: model)
+  }
+  expectError(try ViewIntent.resolve("查看未读邮件", in: ambiguous))
+  equal(duplicate.launches, 0)
+  duplicate.cancel()
   for text in ["只看", "只看没做", "只看没做完的", "只看没做完的事"] {
     work.offer(text, targets: labels, predicted: nil, operation: model)
   }

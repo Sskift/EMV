@@ -120,10 +120,18 @@ def grade(template, event, build, error):
     return out
 
 
+def supports_protocol(build, batch):
+    # 0.5.x adds the optional local "view" source to the same AX receipt.
+    # Preserve the older build's limit on the two-step and diagnostic modes.
+    if build == "0.4.0":
+        return 1 <= batch < 9
+    return build in {"0.4.1", "0.4.2", "0.5.0", "0.5.1"} and 1 <= batch <= 20
+
+
 def run_cloud(rows, paths, app, tmp, output):
     inspect(app)
     build = plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
-    if build not in {"0.4.0", "0.4.1", "0.4.2"} or (build == "0.4.0" and int(rows[0]["batch"]) >= 9):
+    if not supports_protocol(build, int(rows[0]["batch"])):
         raise ValueError("unsupported child-window test protocol")
     if output is None:
         raise ValueError("--output is required for a paid run")
