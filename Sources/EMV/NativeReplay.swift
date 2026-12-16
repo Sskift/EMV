@@ -373,7 +373,7 @@ import VoiceCore
           (try? checkedBase()) != nil
         else { return }
         do {
-          if let direct = try Router.route(s, in: scene.targets) {
+          if let direct = try Router.preview(s, in: scene.targets) {
             c.plan?.discard()
             if let t = scene.targets.first(where: { $0.id == direct.id }) {
               overlay.move(to: t.center, draft: true)

@@ -47,10 +47,14 @@ import VoiceCore
     "查看今天的任务，随后点详细信息信息。", "先列出今天的任务，然后点全部全部",
   ] {
     expectError(try Router.route(t))
+    isNil(try Router.preview(t))
+    yes(NavigationPair.leading(t) != nil)
     isNil(NavigationPair.parse(t))
   }
   isNil(try Router.route("先列出今天的任务，然后点击查看详情。"))
   equal(try Router.route("输入先列出今天的任务，然后点击查看详情详情"), .type("先列出今天的任务，然后点击查看详情详情"))
+  equal(try Router.preview("点击增加，不对，点减少"), .stop)
+  equal(try Router.preview("指向今天", in: time), .point(2))
   let pair = NavigationPair.parse("先列出今天要做的事，然后点击查看详情。")!
   equal(pair.first, "先列出今天要做的事")
   equal(pair.label, "查看详情")

@@ -188,7 +188,15 @@ public enum Router {
     }
     return nil
   }
+  /// Partial transcripts may change. Their only permitted uses are a pointer
+  /// preview, a stop signal and preparing a candidate. Never dispatch them.
+  public static func preview(_ text: String, in targets: [Target] = []) throws -> Action? {
+    try classify(text, targets: targets, interim: true)
+  }
   public static func route(_ text: String, in targets: [Target] = []) throws -> Action? {
+    try classify(text, targets: targets, interim: false)
+  }
+  private static func classify(_ text: String, targets: [Target], interim: Bool) throws -> Action? {
     let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let s = requestToken(original)
     if let hit = simple[s] { return hit }
@@ -221,6 +229,8 @@ public enum Router {
     if original.contains(where: { "然接随再".contains($0) }),
       NavigationPair.repeatedDestination(original)
     {
+      // Keep a valid first clause while the ASR is revising its suffix.
+      if interim { return nil }
       throw Problem("听到重复的后续目标，已停止。请重新说一次")
     }
     if ["点击击", "点击点击", "点一点", "指向指向"].contains(s) { throw Problem("没有听清目标，请说完整指令") }

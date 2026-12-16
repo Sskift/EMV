@@ -47,7 +47,12 @@ struct Coverage: Encodable {
         latest = event.words
       }
       do {
-        if try Router.route(event.words, in: labels) != nil {
+        #if EMV_041
+          let instant = try Router.route(event.words, in: labels)
+        #else
+          let instant = try Router.preview(event.words, in: labels)
+        #endif
+        if instant != nil {
           window.discard()
           continue
         }

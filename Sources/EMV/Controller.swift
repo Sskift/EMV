@@ -344,7 +344,7 @@ struct Measurements {
       guard !invalidated else { return }
       transcript = s
       overlay.say("聆听", s, hold: true)
-      if (try? Router.route(s)) == .stop {
+      if (try? Router.preview(s)) == .stop {
         stop()
         return
       }
@@ -484,7 +484,7 @@ struct Measurements {
       }
       refreshDuringSpeech(scene, turn: turn)
       let local: Action?
-      do { local = try Router.route(text, in: scene.targets) } catch {
+      do { local = try Router.preview(text, in: scene.targets) } catch {
         planning?.discard()
         overlay.clearDraft()
         return

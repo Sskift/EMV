@@ -78,7 +78,16 @@ def compiler(out, baseline=False):
         sources = folder
     files = [p for p in sorted(sources.glob("*.swift")) if p.name != "Network.swift"]
     subprocess.run(
-        ["swiftc", "-parse-as-library", *files, ROOT / "scripts/trace-lead.swift", "-o", out], check=True
+        [
+            "swiftc",
+            "-parse-as-library",
+            *(["-D", "EMV_041"] if baseline else []),
+            *files,
+            ROOT / "scripts/trace-lead.swift",
+            "-o",
+            out,
+        ],
+        check=True,
     )
 
 
