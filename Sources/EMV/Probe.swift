@@ -49,6 +49,14 @@ import VoiceCore
       try await Task.sleep(for: .seconds(20))
       withExtendedLifetime(child) {}
     case "--native-check": try await Fixture.test()
+    case "--buttons-child": try await ButtonLab.run()
+    case "--native-dry": try await NativeReplay.dry()
+    case "--native-replay", "--native-replay-live":
+      let key = try Vault.get(Vault.asr)
+      guard !key.isEmpty else { throw Problem("没有豆包语音 Key") }
+      let paths = Array(args.dropFirst())
+      try await NativeReplay.run(
+        paths: paths, key: key, planner: try? config(), live: args.first == "--native-replay-live")
     case "--bench": try test.local()
     case "--plan":
       let config = try config()
@@ -78,7 +86,7 @@ import VoiceCore
       }
     default:
       throw Problem(
-        "Use --doctor, --bench, --plan <text>, --replay <pcm16 files>, --replay-live <pcm16 files> or --menu-only."
+        "Use --doctor, --bench, --plan <text>, --replay <pcm16 files>, --replay-live <pcm16 files> or --menu-only. Native tests: --native-check, --native-dry, --native-replay, --native-replay-live."
       )
     }
   }
@@ -160,27 +168,11 @@ import VoiceCore
     func run(_ d: Data, speech: String, planner: PlannerConfig?, live: Bool, bench: Probe)
       async throws
     {
-      let (stream, yield) = PCMStream.makeStream()
-      var audio = d
-      if live { audio.append(Data(count: 32000)) }
-      let sample = audio
       start = Latency.now()
       tail = start + Double(d.count) / 32
-      let sender = Task {
-        let clock = ContinuousClock()
-        let begin = clock.now
-        for i in stride(from: 0, to: sample.count, by: 1280) {
-          let end = min(i + 1280, sample.count)
-          try await Task.sleep(
-            until: begin.advanced(by: .microseconds(Int(Double(end) * 1000 / 32))), clock: clock)
-          yield.yield(sample[i..<end])
-        }
-        yield.finish()
-      }
-      defer {
-        sender.cancel()
-        yield.finish()
-      }
+      let source = ReplayPCM(d, live: live)
+      let stream = source.stream
+      defer { source.cancel() }
       try await Network.transcribe(key: speech, audio: stream, silence: live ? 320 : nil) { e in
         await self.event(e, planner: planner, bench: bench)
       }
@@ -201,5 +193,36 @@ import VoiceCore
       if let planned { result["plan_ms"] = Int(planned) }
       print(try SpeechWire.encode(result))
     }
+  }
+}
+
+/// Playback uses the same real-time packet schedule for both benchmarks.
+struct ReplayPCM {
+  let stream: PCMStream
+  private let continuation: PCMStream.Continuation
+  private let sender: Task<Void, Error>
+  init(_ d: Data, live: Bool) {
+    let (stream, yield) = PCMStream.makeStream()
+    var audio = d
+    if live { audio.append(Data(count: 32000)) }
+    let sample = audio
+    self.stream = stream
+    self.continuation = yield
+    sender = Task { @MainActor in
+      let clock = ContinuousClock()
+      let begin = clock.now
+      for i in stride(from: 0, to: sample.count, by: 1280) {
+        let end = min(i + 1280, sample.count)
+        try await Task.sleep(
+          until: begin.advanced(by: .microseconds(Int(Double(end) * 1000 / 32))), clock: clock)
+        yield.yield(sample[i..<end])
+      }
+      yield.finish()
+    }
+
+  }
+  func cancel() {
+    sender.cancel()
+    continuation.finish()
   }
 }

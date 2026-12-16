@@ -14,7 +14,16 @@ final class RouteTests {
     equal(try Router.route("停下！"), .stop)
   }
   func testReject() throws {
-    isNil(try Router.route("别点击搜索", in: list))
+    for text in ["别点击搜索", "不要点击增加。", "请先不要往下翻", "Don't click Search", "Do not open this"] {
+      equal(try Router.route(text, in: list), .stop)
+    }
+    equal(try Router.route("输入不要点击", in: list), .type("不要点击"))
+    equal(try Router.route("指向，搜索，指向搜索。", in: list), .point(1))
+    expectError(try Router.route("点击 击。", in: list))
+    equal(Router.number("第一百零三号"), 103)
+    equal(Router.number("一百六十"), 160)
+    isNil(Router.number("一百六十一"))
+    isNil(Router.number("一百一百"))
     isNil(try Router.route("向上滚然后发邮件", in: list))
     isNil(try Router.route("点击搜", in: list))
     expectError(try Router.route("点击搜索", in: list + [list[0]]))

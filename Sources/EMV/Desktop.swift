@@ -34,15 +34,42 @@ struct Scene {
       pid != ProcessInfo.processInfo.processIdentifier
     else { throw Problem("前台应用已变化，操作取消") }
     guard AXIsProcessTrusted() else { throw Problem("请先授予 EMV 辅助功能权限") }
-    if let window {
-      guard let current = Desktop.window(of: pid), CFEqual(current, window) else {
-        throw Problem("目标窗口已变化，操作取消")
-      }
+    guard let window, let current = Desktop.window(of: pid), CFEqual(current, window) else {
+      throw Problem("缺少窗口或目标已变化，操作取消")
     }
+    try Task.checkCancellation()
+  }
+}
+
+struct Delivery: Sendable {
+  let route: String
+  let sent: Double?
+  init(_ route: String, at sent: Double? = nil) {
+    self.route = route
+    self.sent = sent
   }
 }
 
 enum Desktop {
+  /// Start the operating-system call before first showing a panel. Cold AppKit
+  /// window ordering can otherwise delay a ready AX action by a full frame.
+  /// Consent and all main-actor guards must finish before starting this task.
+  @MainActor static func dispatch(
+    _ action: Action, _ scene: Scene, point: CGPoint,
+    draw: () -> Void
+  ) async throws -> Delivery {
+    try Task.checkCancellation()
+    let task = Task.detached(priority: .userInitiated) {
+      try Desktop.execute(action, scene, point: point)
+    }
+    return try await withTaskCancellationHandler {
+      draw()
+      return try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
   static let tag: Int64 = 0x454d_565f
   static let editable: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
   static let roles: Set<String> = editable.union([
@@ -165,7 +192,7 @@ enum Desktop {
       try send(event, scene)
     }
   }
-  static func press(_ node: AXUIElement, target: Target, scene: Scene) throws -> String {
+  static func press(_ node: AXUIElement, target: Target, scene: Scene) throws -> Delivery {
     // One AX message for the live identity/geometry check on the critical path.
     let check = [
       "AXPosition", "AXSize", "AXRole", "AXSubrole", "AXEnabled", "AXTitle", "AXDescription",
@@ -186,18 +213,21 @@ enum Desktop {
     if editable.contains(target.role)
       && AXUIElementSetAttributeValue(node, "AXFocused" as CFString, kCFBooleanTrue) == .success
     {
-      return "AXFocused"
+      return Delivery("AXFocused")
     }
     var names: CFArray?
-    if AXUIElementCopyActionNames(node, &names) == .success,
-      (names as? [String])?.contains("AXPress") == true
-    {
+    guard AXUIElementCopyActionNames(node, &names) == .success,
+      let actions = names as? [String]
+    else { throw Problem("无法确认控件动作，未发送输入") }
+    if actions.contains("AXPress") {
       try Task.checkCancellation()
       AXUIElementSetMessagingTimeout(node, 0.6)
+      try Task.checkCancellation()
+      let sent = Latency.now()
       guard AXUIElementPerformAction(node, "AXPress" as CFString) == .success else {
         throw Problem("AXPress 未确认，未重复点击")
       }
-      return "AXPress"
+      return Delivery("AXPress", at: sent)
     }
     // Only post a physical click after hit-testing the *same* live element.
     var hit: AXUIElement?
@@ -214,9 +244,9 @@ enum Desktop {
       e?.setIntegerValueField(.mouseEventClickState, value: 1)
       try send(e, scene)
     }
-    return "CGEvent"
+    return Delivery("CGEvent")
   }
-  static func execute(_ action: Action, _ scene: Scene, point: CGPoint) throws -> String {
+  static func execute(_ action: Action, _ scene: Scene, point: CGPoint) throws -> Delivery {
     if case .click = action { try Task.checkCancellation() } else { try scene.checked() }
     switch action {
     case .click(let id):
@@ -229,10 +259,10 @@ enum Desktop {
         wheel3: 0)
       e?.location = point
       try send(e, scene)
-      return "CGScroll"
+      return Delivery("CGScroll")
     case .key(let k):
       try key(k, scene)
-      return "CGKey"
+      return Delivery("CGKey")
     case .type(let text):
       let root = AXUIElementCreateApplication(scene.pid)
       guard let focused = element(root, "AXFocusedUIElement"), Router.safeText(text),
@@ -249,7 +279,7 @@ enum Desktop {
           AXUIElementSetAttributeValue(focused, "AXSelectedText" as CFString, text as CFString)
             == .success
         else { throw Problem("输入未得到确认，已停止") }
-        return "AXSelectedText"
+        return Delivery("AXSelectedText")
       }
       // Some web inputs do not expose AXSelectedText. Preserve the clipboard
       // and never put a newline or a key combination into a fallback event.
@@ -274,8 +304,8 @@ enum Desktop {
         buffer.append(contentsOf: code)
       }
       try flush()
-      return "CGUnicode"
-    case .point, .stop: return "预览"
+      return Delivery("CGUnicode")
+    case .point, .stop: return Delivery("预览")
     case .open: throw Problem("未解析应用")
     }
   }

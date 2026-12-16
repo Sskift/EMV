@@ -97,7 +97,10 @@ import VoiceCore
         }
       }
       application.setActivationPolicy(
-        CommandLine.arguments[1] == "--fixture-child" ? .regular : .prohibited)
+        ["--fixture-child", "--buttons-child"].contains(CommandLine.arguments[1])
+          ? .regular
+          : (CommandLine.arguments[1].hasPrefix("--native-replay")
+            || CommandLine.arguments[1] == "--native-dry" ? .accessory : .prohibited))
       application.run()
       return
     }

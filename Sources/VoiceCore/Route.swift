@@ -145,6 +145,19 @@ public enum Router {
     let digits = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
     if s == "两" { return 2 }
     if let single = digits.firstIndex(of: s), single > 0 { return single }
+    if s.hasPrefix("一百") {
+      let rest = String(s.dropFirst(2))
+      if rest.isEmpty { return 100 }
+      if rest.hasPrefix("零"), let v = digits.firstIndex(of: String(rest.dropFirst())), v > 0 {
+        return 100 + v
+      }
+      if rest.contains("十"), rest.count <= 3, !rest.contains("百"), let n = number(rest),
+        (10...60).contains(n)
+      {
+        return 100 + n
+      }
+      return nil
+    }
     let parts = s.components(separatedBy: "十")
     if parts.count == 2, let tens = parts[0].isEmpty ? 1 : digits.firstIndex(of: parts[0]),
       let units = parts[1].isEmpty ? 0 : digits.firstIndex(of: parts[1]), tens > 0
@@ -171,6 +184,23 @@ public enum Router {
     var s = token(original)
     if s.hasPrefix("请") { s.removeFirst() }
     if let hit = simple[s] { return hit }
+    // Veto explicit negative commands before any remote planning. A dictation
+    // beginning with "输入" remains a literal even when its contents are negative.
+    if ["不要", "先不要", "别", "不用", "不必", "不许", "停止操作", "取消操作", "donot", "don't", "don’t", "dontclick"]
+      .contains(where: { s.hasPrefix($0) })
+    {
+      return .stop
+    }
+    if ["点击击", "点击点击", "点一点", "指向指向"].contains(s) { throw Problem("没有听清目标，请说完整指令") }
+    // Only deduplicate pointer previews. Never turn stutter into an extra click.
+    if s.hasPrefix("指向"), s.count >= 6, s.count % 2 == 0 {
+      let half = String(s.prefix(s.count / 2))
+      if s == half + half, let q = query(half) {
+        let found = matches(q.label, in: targets)
+        if found.count == 1 { return .point(found[0].id) }
+        if found.count > 1 { throw Problem("存在同名控件，请用编号指定") }
+      }
+    }
     if [
       "点", "点击", "指向", "点一下", "按一下", "点击一下", "移到", "click", "pointat", "pointto", "输入", "键入",
       "type", "打开", "切换到", "单击", "点开", "移动到", "指一下",

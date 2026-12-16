@@ -329,6 +329,33 @@ struct Measurements {
   func takeover() {
     if working || awaitingApproval || (speechTask != nil && !listening) { stop() }
   }
+  func demonstrate() {
+    guard !busy else { return }
+    refresh()
+    guard trusted else {
+      fail(Problem("请先授予 EMV 辅助功能权限"))
+      return
+    }
+    stop(silent: true)
+    let token = command
+    working = true
+    problem = false
+    message = "正在验证独立窗口的三个按钮"
+    motionTask = Task {
+      defer { if command == token { working = false } }
+      do {
+        try await NativeReplay.dry { [weak self] name, firstDraw, sent, receipt in
+          guard let self, self.command == token else { return }
+          self.metric = Measurements(dispatched: sent, draw: firstDraw, path: "自检 · AXPress")
+          self.transcript = "点击 " + name + " · 调用到回执 " + String(format: "%.2f ms", receipt)
+        }
+        guard token == command else { return }
+        message = "指针自检通过 · 独立窗口收到 3 次点击"
+      } catch {
+        if token == command { fail(error) }
+      }
+    }
+  }
   func numbers() {
     stop(silent: true)
     refresh()
@@ -579,11 +606,22 @@ struct Measurements {
     }
     let clicking: Bool
     if case .click = action { clicking = true } else { clicking = false }
-    if metric.pointer == nil { metric.pointer = Latency.now() - metric.origin }
-    overlay.move(to: position, click: clicking) { [weak self] in
-      guard let self, self.command == id, self.metric.draw == nil else { return }
-      self.metric.draw = Latency.now() - self.metric.origin
+    func draw() {
+      if metric.pointer == nil { metric.pointer = Latency.now() - metric.origin }
+      overlay.move(to: position, click: clicking) { [weak self] in
+        guard let self, self.command == id, self.metric.draw == nil else { return }
+        self.metric.draw = Latency.now() - self.metric.origin
+      }
     }
+    let needsClick = clicking && (remote || Router.requiresApproval(label))
+    let needsText =
+      remote
+      && {
+        if case .type = action { return true }
+        return false
+      }()
+    let shown = lab || !drive || needsClick || needsText
+    if shown { draw() }
     var route = remote ? "DeepSeek" : "本机"
     if lab {
       route += " · 练习"
@@ -599,7 +637,7 @@ struct Measurements {
       default: break
       }
     } else if drive {
-      if clicking && (remote || Router.requiresApproval(label)) {
+      if needsClick {
         guard await confirm(label) else { throw Problem("已取消点击") }
       }
       if case .type(let literal) = action, remote {
@@ -609,6 +647,7 @@ struct Measurements {
       guard command == id, canDrive else { return }
       switch action {
       case .open(let bundle):
+        draw()
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid,
           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
         else { throw Problem("未找到已安装的应用或前台已切换") }
@@ -616,16 +655,13 @@ struct Measurements {
           at: url, configuration: NSWorkspace.OpenConfiguration())
         route += " · 启动"
       default:
-        let task = Task.detached(priority: .userInitiated) {
-          try Desktop.execute(action, scene, point: position)
+        let delivery = try await Desktop.dispatch(action, scene, point: position) {
+          if !shown { draw() }
         }
-        route +=
-          " · "
-          + (try await withTaskCancellationHandler {
-            try await task.value
-          } onCancel: {
-            task.cancel()
-          })
+        if let t = delivery.sent, metric.dispatched == nil, command == id {
+          metric.dispatched = t - metric.origin
+        }
+        route += " · " + delivery.route
       }
     } else {
       route += " · 预览"
