@@ -13,3 +13,7 @@ dist/
 *.trace
 *.jsonl
 *.log
+
+__pycache__/
+*.pyc
+*.aiff

@@ -1,0 +1,25 @@
+client,round,first_token_ms,ack_minus_endpoint_ms,action_parsed_ms,ok
+Freefall 0.2.0,1,929,1008,,1
+Freefall 0.2.0,2,648,760,,1
+Freefall 0.2.0,3,1495,1617,,1
+Freefall 0.2.0,4,738,769,,1
+Freefall 0.2.0,5,1021,1109,,1
+Freefall 0.2.0,6,852,931,,1
+Freefall 0.2.0,7,1070,1116,,1
+Freefall 0.2.0,8,743,803,,1
+EMV trial,1,,,578,1
+EMV trial,2,,,488,1
+EMV trial,3,,,366,1
+EMV trial,4,,,468,1
+EMV trial,5,,,375,1
+EMV trial,6,,,462,1
+EMV trial,7,,,435,1
+EMV trial,8,,,403,1
+EMV 1e9a68b,1,,,639,1
+EMV 1e9a68b,2,,,476,1
+EMV 1e9a68b,3,,,465,1
+EMV 1e9a68b,4,,,444,1
+EMV 1e9a68b,5,,,495,1
+EMV 1e9a68b,6,,,449,1
+EMV 1e9a68b,7,,,575,1
+EMV 1e9a68b,8,,,511,1
