@@ -23,6 +23,23 @@ import VoiceCore
           throw NSError(domain: "Unexpected key access", code: 1)
         } catch is Problem {
           print("PASS Different signer returned a credential error without approval")
+          try Vault.put(fixture + "3", for: account)
+          guard let replacement = UserDefaults.standard.string(forKey: preference),
+            replacement != ref
+          else {
+            throw Problem("Did not replace inaccessible reference")
+          }
+          defer {
+            let q: [String: Any] = [
+              kSecClass as String: kSecClassGenericPassword,
+              kSecAttrService as String: Vault.service, kSecAttrAccount as String: replacement,
+            ]
+            if SecItemDelete(q as CFDictionary) != errSecSuccess { exit(14) }
+          }
+          guard try Vault.get(account) == fixture + "3" else {
+            throw Problem("New signer cannot read back")
+          }
+          print("PASS Reconfigured different signer without touching previous entry")
         }
       } else {
         try check()
@@ -68,6 +85,7 @@ import VoiceCore
       throw Problem("Blocked on second signer")
     }
     guard other.terminationStatus == 0 else { throw Problem("Unexpected child result") }
+    guard try Vault.get(account) == fixture + "2" else { throw Problem("Previous entry changed") }
     print("PASS Add, silent read, update and readback")
   }
 }

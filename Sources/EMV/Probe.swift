@@ -39,7 +39,7 @@ import VoiceCore
       }
       print("Planner configured. Keychain readback OK.")
     case "--doctor":
-      let asr = try Vault.get(Vault.asr)
+      let asr = (try? Vault.get(Vault.asr)) ?? ""
       print(
         "speech=\(!asr.isEmpty) planner=\((try? config()) != nil) accessibility=\(AXIsProcessTrusted()) microphone=\(AVCaptureDevice.authorizationStatus(for:.audio) == .authorized)"
       )

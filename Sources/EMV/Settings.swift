@@ -52,7 +52,11 @@ enum Vault {
     }
     let context = try noninteractive()
     let attrs: [String: Any] = [kSecValueData as String: Data(clean.utf8)]
-    if let ref = UserDefaults.standard.string(forKey: slot(account)) {
+    // An ad-hoc upgrade can permit SecItemUpdate on the old identifier
+    // while denying a later read. Never write to an unreadable entry.
+    if let ref = UserDefaults.standard.string(forKey: slot(account)),
+      (try? get(account)) != nil
+    {
       var current = query(ref)
       current[kSecUseAuthenticationContext as String] = context
       let status = SecItemUpdate(current as CFDictionary, attrs as CFDictionary)
