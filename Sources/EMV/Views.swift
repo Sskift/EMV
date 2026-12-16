@@ -283,7 +283,7 @@ struct Dashboard: View {
         }
         SecureField("豆包语音 API Key", text: $asr).textFieldStyle(.roundedBorder).controlSize(.large)
         HStack {
-          Text("短停顿会断句，长指令建议按键说话").font(.caption).foregroundStyle(faint)
+          Text("连续操作保留 680 ms 改口时间。按键无此等待").font(.caption).foregroundStyle(faint)
           Spacer()
           Picker("断句", selection: $c.silence) {
             ForEach(SpeechWire.silenceChoices, id: \.self) { value in

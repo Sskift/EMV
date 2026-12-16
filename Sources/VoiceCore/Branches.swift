@@ -5,6 +5,32 @@ import Foundation
 /// ("X"), ambiguity, a revised qualifier or an unseen ending requires a fresh
 /// request on the final transcript. Only an entire completed reply is decoded.
 public enum Branches {
+  /// ASR may skip the exact prefix and emit several syllables in a single
+  /// packet. Reconstruct only a still-possible proposal. No normalization is
+  /// carried over to the acceptance test on the actual final.
+  public static func proposal(_ partial: String, targets: [Target]) -> Proposal? {
+    guard (2...18).contains(partial.count), Spoken.eligible(partial), !targets.isEmpty else {
+      return nil
+    }
+    let s = partial.filter { !"，,".contains($0) }
+    if Endings.quantity(s) != nil || !Endings.variants(s, targets: targets).isEmpty { return nil }
+    // Prefer an informative complete suffix to an earlier prefix when the
+    // earlier candidate no longer buys any useful lookahead.
+    for cut in 0...min(7, max(0, s.count - 2)) {
+      let prefix = String(s.dropLast(cut))
+      guard let last = prefix.last, "把个这看出示选到找览".contains(last) else { continue }
+      let groups = forecast(prefix, targets: targets)
+      if !groups.isEmpty
+        && (cut == 0
+          || groups.contains(where: {
+            $0.contains(where: { $0.hasPrefix(s) && $0.count > s.count })
+          }))
+      {
+        return Proposal(text: prefix, groups: groups, source: .branches)
+      }
+    }
+    return nil
+  }
   public static func forecast(_ prefix: String, targets: [Target]) -> [[String]] {
     guard (2...12).contains(prefix.count), Spoken.eligible(prefix),
       !prefix.contains(where: { "，,。 ".contains($0) }),

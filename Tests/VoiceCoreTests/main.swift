@@ -109,4 +109,5 @@ expectError(try PlannerWire.decode("T", targets: [], userText: "输入“foo\nba
 expectError(try PlannerWire.decode("T", targets: [], userText: "输入“1”和“2”"))
 try await checkOverlap()
 try await checkBranches()
+try await checkFence()
 print("PASS \(passed) assertions")

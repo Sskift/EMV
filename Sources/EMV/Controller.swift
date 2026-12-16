@@ -114,6 +114,7 @@ struct Measurements {
   private var end: Double?
   private var acousticTail: Double?
   private var previousFinal: Double = 0
+  private var liveFence: CorrectionFence?
   private var approvalPanel: NSPanel?
   private var awaiting: CheckedContinuation<Bool, Never>?
   private var approvalTimeout: Task<Void, Never>?
@@ -264,6 +265,8 @@ struct Measurements {
     acousticTail = nil
     previousFinal = 0
     let voice = speechKey
+    let fence = handsFree ? CorrectionFence() : nil
+    liveFence = fence
     listening = true
     live = handsFree
     transcript = ""
@@ -287,7 +290,9 @@ struct Measurements {
           guard !Task.isCancelled, self?.session == token else { return }
           if handsFree { self?.stop() } else { self?.release() }
         }
-        try await Network.transcribe(key: voice, audio: audio, silence: handsFree ? silence : nil) {
+        try await Network.transcribe(
+          key: voice, audio: audio, silence: handsFree ? silence : nil, fence: fence
+        ) {
           [weak self] event in
           await self?.receive(event, token: token)
         }
@@ -301,6 +306,7 @@ struct Measurements {
     }
   }
   private func finishSpeech() {
+    liveFence = nil
     mic.stop()
     meter = 0
     listening = false
@@ -536,6 +542,8 @@ struct Measurements {
     rescan?.cancel()
     rescan = nil
     let pending = byVoice ? planning : nil
+    let fence = byVoice && live ? liveFence : nil
+    let ticket = fence?.ticket()
     let lab = isLab
     let drive = canDrive && !isLab
     let current = observation
@@ -623,6 +631,7 @@ struct Measurements {
             } else {
               step = try await Network.plan(
                 planner, text: request, app: scene.app, targets: scene.targets, history: history)
+              if index == 0 { try TargetCheck.verify(step, text: request, targets: scene.targets) }
             }
             try Task.checkCancellation()
             guard command == id else { return }
@@ -639,7 +648,9 @@ struct Measurements {
           let label = action.title(scene.targets)
           guard previous != label else { throw Problem("模型重复上一步，已暂停") }
           previous = label
-          try await perform(action, scene: scene, lab: lab, drive: drive, remote: remote, id: id)
+          try await perform(
+            action, scene: scene, lab: lab, drive: drive, remote: remote, id: id, fence: fence,
+            ticket: ticket)
           guard command == id, !Task.isCancelled else { return }
           if index == 0, remote, metric.dispatched != nil, spec, lab || shareLabels {
             pending?.completed(request, in: scene, step: step)
@@ -652,7 +663,7 @@ struct Measurements {
             let firstTarget = scene.targets.first(where: { $0.id == action.id })
             try await perform(
               followup, scene: next, lab: false, drive: true, remote: true, id: id,
-              previousTarget: firstTarget)
+              previousTarget: firstTarget, fence: fence, ticket: ticket)
             if command == id {
               message = label + " → " + followup.title(next.targets)
               overlay.say("完成", message + latencyNote)
@@ -711,7 +722,8 @@ struct Measurements {
   }
   private func perform(
     _ action: Action, scene: Scene, lab: Bool, drive: Bool, remote: Bool, id: UUID,
-    previousTarget: Target? = nil
+    previousTarget: Target? = nil, fence: CorrectionFence? = nil,
+    ticket: CorrectionFence.Ticket? = nil
   ) async throws {
     try Task.checkCancellation()
     let label = action.title(scene.targets)
@@ -752,8 +764,18 @@ struct Measurements {
       }()
     let shown = lab || !drive || needsClick || needsText
     if shown { draw() }
+    func protectContinuousTurn() async throws {
+      guard let fence else { return }
+      if case .point = action { return }
+      guard try await fence.permits(ticket) else {
+        throw Problem("检测到续说或语音边界缺失，已停止。长句可按住快捷键说完后松开")
+      }
+      try Task.checkCancellation()
+      guard command == id else { throw CancellationError() }
+    }
     var route = remote ? "DeepSeek" : "本机"
     if lab {
+      try await protectContinuousTurn()
       route += " · 练习"
       switch action {
       case .click(let i):
@@ -774,6 +796,7 @@ struct Measurements {
         guard await confirm("输入「" + literal + "」") else { throw Problem("已取消输入") }
       }
       try Task.checkCancellation()
+      try await protectContinuousTurn()
       guard command == id, canDrive else { return }
       switch action {
       case .open(let bundle):

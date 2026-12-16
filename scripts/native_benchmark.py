@@ -25,7 +25,7 @@ FIELDS = (
     "first_partial_ms scan_ms asr_ms silence_ms model_first_ms plan_ms final_to_send_ms tail_to_send_ms "
     "start_to_send_ms send_to_receive_ms tail_to_receive_ms tail_to_draw_ms "
     "strategy source drafts recovered voiced_to_send_ms model_start_from_final_ms "
-    "model_end_from_final_ms model_start_from_tail_ms plan_wait_ms"
+    "model_end_from_final_ms model_start_from_tail_ms plan_wait_ms correction_wait_ms"
 ).split()
 
 

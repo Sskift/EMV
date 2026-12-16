@@ -71,6 +71,7 @@ public struct NavigationPair: Equatable, Sendable {
     return NavigationPair(first: left, label: name, click: query.click)
   }
   public func validateFirst(_ step: Step, in targets: [Target]) throws {
+    try TargetCheck.verify(step, text: first, targets: targets)
     guard !step.more, case .click(let id) = step.action,
       let hit = targets.first(where: { $0.id == id }),
       Router.navigation(hit), hit.token != label,

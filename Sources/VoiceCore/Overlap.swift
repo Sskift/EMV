@@ -211,8 +211,8 @@ public struct PlanTimes: Sendable {
       PlannerWire.useSelection(text: predicted, targets: targets, history: [])
     {
       p = Proposal(text: predicted, source: .phrases)
-    } else if mode == .predict, let groups = Self.forecast(s, targets: targets) {
-      p = Proposal(text: s, groups: groups, source: .branches)
+    } else if mode == .predict, let forecast = Branches.proposal(s, targets: targets) {
+      p = forecast
     } else if mode == .predict, let next = Endings.quantity(s), Spoken.eligible(next) {
       p = Proposal(text: next, source: .quantity)
     } else {
@@ -233,10 +233,6 @@ public struct PlanTimes: Sendable {
         try Task.checkCancellation()
         return try await operation(p)
       })
-  }
-  private static func forecast(_ s: String, targets: [Target]) -> [[String]]? {
-    let groups = Branches.forecast(s, targets: targets)
-    return groups.isEmpty ? nil : groups
   }
   private static func incomplete(_ s: String) -> Bool {
     if s.contains("把"),

@@ -116,7 +116,8 @@ public enum Network {
 
   public static func transcribe(
     key: String, audio: AsyncThrowingStream<Data, Error>,
-    silence: Int?, delay: String = "low", receive: @escaping @Sendable (SpeechEvent) async -> Void
+    silence: Int?, delay: String = "low", fence: CorrectionFence? = nil,
+    receive: @escaping @Sendable (SpeechEvent) async -> Void
   ) async throws {
     guard !key.isEmpty, key.rangeOfCharacter(from: .controlCharacters) == nil else {
       throw Problem("请先保存豆包语音 Key")
@@ -142,6 +143,7 @@ public enum Network {
           group.addTask {
             var sent = false
             for try await packet in audio {
+              fence?.observe(packet)
               sent = true
               try Task.checkCancellation()
               try await socket.send(.string(SpeechWire.chunk(packet)))
@@ -151,7 +153,9 @@ public enum Network {
             // context without waiting for a wall-clock silence timeout.
             if silence == nil && sent {
               let flush = SpeechWire.chunk(Data(count: 2560))  // 80 ms, PCM16
-              for _ in 0..<3 {
+              // Two frames preserve short endings on the test set. A third
+              // frame sometimes caused the last noun to be transcribed twice.
+              for _ in 0..<2 {
                 try Task.checkCancellation()
                 try await socket.send(.string(flush))
               }
@@ -166,6 +170,8 @@ public enum Network {
               let packet = try await next()
               try Task.checkCancellation()
               guard let event = gate.accept(packet) else { continue }
+              if event == .began { fence?.begin() }
+              if event == .ended { fence?.speechEnded(packet.audioEndMS) }
               await receive(event)
               if event == .closed { return }
             }

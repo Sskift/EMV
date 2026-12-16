@@ -94,10 +94,13 @@ extension Scene {
   }
   func resolve(_ text: String, in scene: Scene, planner: PlannerConfig) async throws -> PlanTimes {
     let retry = allowRetry
-    return try await work.resolve(text, sameContext: surface?.sameSurface(scene) == true) { p in
+    let answer = try await work.resolve(text, sameContext: surface?.sameSurface(scene) == true) {
+      p in
       try await Network.timedPlan(
         planner, proposal: p, app: scene.app, targets: scene.targets, allowRetry: retry)
     }
+    try TargetCheck.verify(answer.step, text: text, targets: scene.targets)
+    return answer
   }
   func completed(_ final: String, in scene: Scene, step: Step) {
     if work.mode == .predict { memory.remember(final, in: scene, step: step) }

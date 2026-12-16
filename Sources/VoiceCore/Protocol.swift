@@ -47,7 +47,9 @@ public enum SpeechWire {
   public static func unpack(_ data: Data) throws -> SpeechPacket {
     let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
     guard let object, let type = object["type"] as? String else { throw Problem("转写事件无效") }
-    return SpeechPacket(event: try read(object, type), item: object["item_id"] as? String)
+    return SpeechPacket(
+      event: try read(object, type), item: object["item_id"] as? String,
+      audioEndMS: (object["audio_end_ms"] as? NSNumber)?.doubleValue)
   }
   private static func read(_ obj: [String: Any], _ type: String) throws -> SpeechEvent {
     switch type {
@@ -237,7 +239,9 @@ public struct FirstLine {
 public struct SpeechPacket {
   public let event: SpeechEvent
   public let item: String?
-  public init(event: SpeechEvent, item: String? = nil) {
+  public let audioEndMS: Double?
+  public init(event: SpeechEvent, item: String? = nil, audioEndMS: Double? = nil) {
+    self.audioEndMS = audioEndMS
     self.event = event
     self.item = item
   }

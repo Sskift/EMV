@@ -97,6 +97,8 @@ import VoiceCore
 
   private final class Clock {
     var plan: PlanningTurn?
+    var fence: CorrectionFence?
+    var ticket: CorrectionFence.Ticket?
     var lastPartial: String?
     var draw: Double?
     var final: Double?
@@ -116,6 +118,7 @@ import VoiceCore
       next.pid == child.processIdentifier
     else { throw Problem("第二步只能查看测试清单详情") }
     _ = try checkedBase()
+    if let fence = clock.fence, fence.state(clock.ticket) != .ready { throw Problem("语音已改变，停止第二步") }
     let delivery = try await Desktop.dispatch(action, next, point: target.center) {
       overlay.trail(at: first.center)
       overlay.move(to: target.center, click: true)
@@ -166,14 +169,16 @@ import VoiceCore
       let t = Latency.now()
       let result: PlanTimes
       do { result = try await plan.resolve(request, in: scene, planner: planner) } catch let e
-        as Problem where diagnostics && e.errorDescription == "模型未找到确定的操作"
+        as Problem
+        where diagnostics
+        && (e.errorDescription == "模型未找到确定的操作" || e.errorDescription == TargetCheck.conflict)
       {
         _ = try checkedBase()
         clock.record["route"] = "rejected"
         clock.record["method"] = "deepseek"
         clock.record["source"] = plan.work.source.rawValue
         clock.record["drafts"] = plan.work.launches
-        clock.record["action"] = "未找到唯一目标"
+        clock.record["action"] = e.errorDescription == TargetCheck.conflict ? "筛选项冲突" : "未找到唯一目标"
         clock.record["plan_wait_ms"] = Latency.now() - t
         return
       }
@@ -213,6 +218,16 @@ import VoiceCore
     if let pair {
       try pair.validateFirst(selected ?? Step(.click(id)), in: scene.targets)
       guard ButtonLab.filterNames.contains(t.name) else { throw Problem("首步只能筛选测试任务") }
+    }
+    if let fence = clock.fence {
+      let waiting = Latency.now()
+      let ok = try await fence.permits(clock.ticket)
+      clock.record["correction_wait_ms"] = Latency.now() - waiting
+      if !ok {
+        clock.record["route"] = "veto"
+        clock.record["action"] = "停止"
+        return
+      }
     }
     _ = try checkedBase()
     let delivery = try await Desktop.dispatch(.click(id), scene, point: t.center) {
@@ -300,7 +315,10 @@ import VoiceCore
       Int(ProcessInfo.processInfo.environment["EMV_TEST_VAD_MS"] ?? "") ?? SpeechWire.fastSilence
     let silence = SpeechWire.silenceChoices.contains(requested) ? requested : SpeechWire.fastSilence
     c.record["silence_ms"] = live ? silence : 0
-    try await Network.transcribe(key: key, audio: audio.stream, silence: live ? silence : nil) {
+    c.fence = live ? CorrectionFence() : nil
+    try await Network.transcribe(
+      key: key, audio: audio.stream, silence: live ? silence : nil, fence: c.fence
+    ) {
       [weak self] event in
       await self?.event(event, c, scan: scan, planner: planner)
     }
@@ -371,6 +389,7 @@ import VoiceCore
     case .final(let text):
       guard c.final == nil else { return }
       c.final = now
+      c.ticket = c.fence?.ticket()
       overlay.clearDraft()
       c.text = text
       c.dispatch = Task {

@@ -8,6 +8,27 @@ import VoiceCore
   let time = [t(7, "全部"), t(2, "今天"), t(9, "昨天"), t(5, "已加星标"), t(3, "未完成"), t(4, "已完成")]
   let settings = [t(11, "减少"), t(1, "重置"), t(3, "增加")]
   let extra = t(12, "查看详情")
+  for (s, i) in [
+    ("先显示全部任务。", 7), ("展示所有的项目", 7), ("先给我看今天的任务", 2), ("先列出今天要做的事", 2), ("我想看已经做完的任务", 4),
+    ("帮我找出带星标的事项", 5), ("只看没做完的事", 3),
+  ] {
+    try TargetCheck.verify(Step(.click(i)), text: s, targets: time)
+    for other in time where other.id != i {
+      expectError(try TargetCheck.verify(Step(.click(other.id)), text: s, targets: time))
+    }
+  }
+  expectError(
+    try TargetCheck.verify(Step(.click(2)), text: "先显示全部任务。", targets: time + [t(22, "全部")]))
+  try TargetCheck.verify(Step(nil), text: "显示全部任务", targets: time)
+  try TargetCheck.verify(Step(.click(5)), text: "只看今天加星标的任务", targets: time)
+  let split = Branches.proposal("帮我找出打了", targets: time)
+  yes(split?.accepts("帮我找出打了星号的任务。") == true)
+  no(split?.accepts("帮我找出打了星号的任务，任务。") == true)
+  isNil(Branches.proposal("帮我找出删除", targets: time))
+  isNil(Branches.proposal("帮我找出打了叉号", targets: time))
+  let count = Branches.proposal("请把这个数", targets: settings)
+  yes(count?.accepts("请把这个数减去1。") == true)
+  no(count?.accepts("请把这个数减去10。") == true)
   let pair = NavigationPair.parse("先列出今天要做的事，然后点击查看详情。")!
   equal(pair.first, "先列出今天要做的事")
   equal(pair.label, "查看详情")

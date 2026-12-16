@@ -1,0 +1,13 @@
+case_no,assumed_boundary_ms,decision_ms,last_speech_ms,outcome
+1,930,1440,930,resumed
+1,1030,1440,930,resumed
+1,1130,1440,930,resumed
+2,930,1320,930,resumed
+2,1030,1320,930,resumed
+2,1130,1320,930,resumed
+3,930,1560,930,resumed
+3,1030,1560,930,resumed
+3,1130,1560,930,resumed
+4,930,1620,930,ready
+4,1030,1620,930,ready
+4,1130,1620,930,ready
