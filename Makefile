@@ -1,4 +1,4 @@
-.PHONY: build test bench format install install-check owner-check test-viewer report
+.PHONY: build test bench format install install-check owner-check test-viewer report audit
 build:
 	./scripts/build.sh
 
@@ -34,3 +34,6 @@ test-viewer: report
 	mkdir -p .build
 	swiftc -parse-as-library scripts/check-viewer.swift -o .build/check-viewer
 	.build/check-viewer dist/report.html
+
+audit:
+	python3 scripts/check-replays.py $(if $(SAMPLES),--samples "$(SAMPLES)")

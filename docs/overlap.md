@@ -81,6 +81,8 @@
 
 ## 离线复核
 
+在实验包的 `EMV` 目录下可直接运行 `make audit SAMPLES=samples`，会核对原始音频哈希、418 条提前规划决策、12 条连续模式拦截决策，并逐字节比较生成的表格。它不需要 Git 历史。普通仓库也可以运行 `make audit`，使用本机 Tingting 和 ffmpeg 重新合成。
+
 `make report` 生成离线的 `dist/report.html`。若有原始合成样本，可用 `make report SAMPLES=samples` 核对哈希并嵌入这对任务的音频。音频由播放按钮启动。对页面、指针和操作的演示是根据本次事件时间重绘的示意，未录制用户桌面。
 
 ```sh
@@ -92,6 +94,6 @@ python3 scripts/correction_replay.py
 python3 scripts/trace_lead.py --baseline --hybrid
 ```
 
-前 3 条只读已归档的表。第 4、5 条需要本地 Tingting 与 ffmpeg，也可以用 `--samples` 指定原始合成 PCM 目录。第 6 条需要 Swift 命令行工具和包含 3427a13 的 Git 历史。所有命令均不录音、不取 Key、不触发桌面操作、不调用云模型。实际回放时请保留授权的版本，无需为了跑旧版对照而降级。
+前 3 条只读已归档的表。第 4、5 条需要本地 Tingting 与 ffmpeg，也可以用 `--samples` 指定原始合成 PCM 目录。第 6 条需要 Swift 命令行工具，以及实验包内的 `baseline` 目录或包含 3427a13 的 Git 历史。编译前都会校验这 6 个历史源文件的摘要。所有命令均不录音、不取 Key、不触发桌面操作、不调用云模型。实际回放时请保留授权的版本，无需为了跑旧版对照而降级。
 
 仅当准备消费云端额度并短暂占用前台时，可运行 `python3 scripts/overlap_benchmark.py --batch 11 --cloud --output /tmp/emv-new.csv`。固定样本经哈希校验后以纯数字临时文件名交给已安装的 EMV，输出必须是新文件。该入口没有任意应用或坐标参数。切换前台会停止，脚本不自动重试。测试器报告实际使用的版本，已安装包和源码并不自动同步。

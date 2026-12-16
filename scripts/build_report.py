@@ -31,7 +31,7 @@ def demo(row, samples):
         f.setsampwidth(2)
         f.setframerate(16000)
         f.writeframes(pcm)
-    return dict(waveform=levels, audio=base64.b64encode(output.getvalue()).decode("ascii"))
+    return {"waveform": levels, "audio": base64.b64encode(output.getvalue()).decode("ascii")}
 
 
 def build(samples=None):
@@ -47,17 +47,17 @@ def build(samples=None):
     }
     both = paired(rows)
     diffs = [y["voiced_to_send_ms"] - x["voiced_to_send_ms"] for x, y in both]
-    data = dict(
-        rows=rows,
-        groups=groups,
-        pairs=[[x["id"], y["id"]] for x, y in both],
-        saving=statistics.median(diffs),
-        models=summary(),
-        leads=leads(),
-        demo=demo(a, samples),
-        repos=records("skydive-repositories"),
-        queries=records("skydive-queries"),
-    )
+    data = {
+        "rows": rows,
+        "groups": groups,
+        "pairs": [[x["id"], y["id"]] for x, y in both],
+        "saving": statistics.median(diffs),
+        "models": summary(),
+        "leads": leads(),
+        "demo": demo(a, samples),
+        "repos": records("skydive-repositories"),
+        "queries": records("skydive-queries"),
+    }
     encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     encoded = encoded.replace("<", r"\u003c").replace("&", r"\u0026")
     root = DATA.parent / "viewer"

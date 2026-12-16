@@ -73,6 +73,7 @@ make install-check
 | 验证命令 | 实际行为 |
 |---|---|
 | `make test` | 离线断言、环回 SSE、1000 次应用内控件调用。无需 XCTest |
+| `make audit` | 离线核验原始 PCM 和两代规划决策，实验包可直接用 `make audit SAMPLES=samples` |
 | `make report` | 在 `dist/report.html` 生成离线报告，含同一任务串并行对照、逐次记录和研究索引 |
 | `make test-viewer` | 使用非持久的 WebKit 视图离线测试交互，无外部浏览器窗口或实际声音播放 |
 | `python3 scripts/overlap_report.py` | 逐条核对 141 次跨进程记录和相同音频配对 |

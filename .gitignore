@@ -17,3 +17,7 @@ dist/
 __pycache__/
 *.pyc
 *.aiff
+
+# Optional user-side replay kit
+/baseline/
+/samples/

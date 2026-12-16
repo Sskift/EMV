@@ -4,6 +4,7 @@
 import argparse
 import collections
 import csv
+import hashlib
 import json
 import statistics
 import subprocess
@@ -27,14 +28,14 @@ def recordings():
             if r["command"] == "点击减少" or r["match"] != "1":
                 continue
             final = float(r["asr_ms"])
-            base = dict(dataset=dataset, row=i, command=r["command"], mode=r["mode"])
+            base = {"dataset": dataset, "row": i, "command": r["command"], "mode": r["mode"]}
             events = json.loads(r["partials"])
             assert events == sorted(events, key=lambda x: x[0])
             yield (
                 base,
                 {
-                    "partials": [dict(at=t, words=s) for t, s in events if t <= final],
-                    "final": dict(at=final, words=r["text"]),
+                    "partials": [{"at": t, "words": s} for t, s in events if t <= final],
+                    "final": {"at": final, "words": r["text"]},
                 },
             )
 
@@ -51,7 +52,7 @@ def mixed(items, model):
         if float(rec["audio_ms"]) != float(original["audio_ms"]):
             raise ValueError("unmatched sample duration")
         hints = [
-            dict(at=ms, words=txt, hint=True)
+            {"at": ms, "words": txt, "hint": True}
             for ms, txt in json.loads(rec["updates"])
             if ms < 0 and ms < data["final"]["at"]
         ]
@@ -59,23 +60,41 @@ def mixed(items, model):
         yield row, dict(data, partials=revisions)
 
 
+BASELINE = "3427a13b537744076391f5d747dfcc5be8506c77"
+FILES = (
+    "Branches.swift",
+    "NavigationPair.swift",
+    "Overlap.swift",
+    "Protocol.swift",
+    "Route.swift",
+    "VoiceTail.swift",
+)
+DIGEST = "3082e327d644c3790d5d8c73c9362292eb4031af5a439b300b9d2921af14c65f"
+
+
+def baseline_core(folder):
+    # The offline kit ships the six decision files. A checkout can instead
+    # read them from its own Git history. Neither route needs a second app,
+    # network client, credential or change to the checked-out branch.
+    bundled = ROOT / "baseline" / BASELINE
+    folder.mkdir()
+    digest = hashlib.sha256()
+    for name in FILES:
+        if bundled.is_dir():
+            body = (bundled / name).read_bytes()
+        else:
+            body = subprocess.check_output(
+                ["git", "show", f"{BASELINE}:Sources/VoiceCore/{name}"], cwd=ROOT
+            )
+        digest.update(name.encode() + b"\0" + len(body).to_bytes(8, "big") + body)
+        (folder / name).write_bytes(body)
+    if digest.hexdigest() != DIGEST:
+        raise ValueError("0.4.1 baseline sources differ. Refusing to compile.")
+    return folder
+
+
 def compiler(out, baseline=False):
-    sources = ROOT / "Sources/VoiceCore"
-    if baseline:
-        # Read a fixed, local historical revision. Never check out or download another branch.
-        folder = out.parent / "old"
-        folder.mkdir()
-        files = subprocess.check_output(
-            ["git", "ls-tree", "--name-only", "3427a13:Sources/VoiceCore"], cwd=ROOT, text=True
-        )
-        for name in files.splitlines():
-            if name.endswith(".swift"):
-                (folder / name).write_bytes(
-                    subprocess.check_output(
-                        ["git", "show", f"3427a13:Sources/VoiceCore/{name}"], cwd=ROOT
-                    )
-                )
-        sources = folder
+    sources = baseline_core(out.parent / "old") if baseline else ROOT / "Sources/VoiceCore"
     files = [p for p in sorted(sources.glob("*.swift")) if p.name != "Network.swift"]
     subprocess.run(
         [
@@ -162,7 +181,7 @@ def summarize(rows):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--baseline", action="store_true", help="also build the 0.4.1 decision code from Git")
+    p.add_argument("--baseline", action="store_true", help="also build the verified 0.4.1 decision code")
     p.add_argument(
         "--hybrid", action="store_true", help="simulate bounded hints from prior local traces"
     )
