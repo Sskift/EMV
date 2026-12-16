@@ -14,9 +14,15 @@ import tempfile
 from speech_benchmark import CASES, synthesize
 
 TESTS = {k: CASES[k] for k in ["点击增加", "点击减少", "把这个数字加一", "帮我把计数器清零"]}
+FILTERS = {
+    "只看没做完的事": "点击 未完成",
+    "列出今天要做的事": "点击 今天",
+    "我想看已经做完的任务": "点击 已完成",
+    "帮我找出打了星号的任务": "点击 已加星标",
+}
 FIELDS = (
     "batch mode command expected status text method route action audio_ms ready_ms "
-    "first_partial_ms scan_ms asr_ms plan_ms final_to_send_ms tail_to_send_ms "
+    "first_partial_ms scan_ms asr_ms silence_ms model_first_ms plan_ms final_to_send_ms tail_to_send_ms "
     "start_to_send_ms send_to_receive_ms tail_to_receive_ms tail_to_draw_ms"
 ).split()
 
@@ -26,7 +32,7 @@ def validate_record(r):
         if r.get("tail_to_send_ms"):
             raise ValueError("Incomplete result cannot carry dispatch time")
         return
-    if r["expected"] != TESTS[r["command"]] or r["route"] != "AXPress":
+    if r["expected"] != {**TESTS, **FILTERS}[r["command"]] or r["route"] != "AXPress":
         raise ValueError("Expected a known target and an AXPress receipt")
     if (r["status"] == "hit") != (r["action"] == r["expected"]):
         raise ValueError("Mismatched result")
@@ -44,10 +50,10 @@ def validate_record(r):
             raise ValueError("Negative duration")
 
 
-def records(number, mode, lines):
-    if len(lines) > len(TESTS):
+def records(number, mode, lines, suite=TESTS):
+    if len(lines) > len(suite):
         raise ValueError("Unexpected additional reply")
-    for i, (command, expected) in enumerate(TESTS.items()):
+    for i, (command, expected) in enumerate(suite.items()):
         row = dict(batch=number, command=command, expected=expected, mode=mode)
         if i == len(lines):
             # One terminated turn (possibly before input). Later prompts were not run.
@@ -70,13 +76,16 @@ def main():
     parser.add_argument("--app", type=Path, default=Path.home() / "Applications/EMV.app")
     parser.add_argument("--rounds", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--filters",action="store_true",help="Speak task-list filter requests")
+    parser.add_argument("--vad",type=int,choices=[120,160,200,320,500,800])
     args = parser.parse_args()
     app = args.app.expanduser().resolve()
     if args.cloud and (args.output is None or not (app / "Contents/MacOS/EMV").is_file()):
         parser.error("Specify an installed EMV --app and new --output CSV.")
     with tempfile.TemporaryDirectory(prefix="emv-native-") as td:
         folder = Path(td).resolve()
-        files = synthesize(folder, TESTS)
+        suite = FILTERS if args.filters else TESTS
+        files = synthesize(folder, suite)
         seconds = args.rounds * sum(p.stat().st_size / 16000 + 1.24 for p in files)
         print(f"{args.rounds*8} turns, {seconds:.2f} s synthetic audio including padding.", flush=True)
         if not args.cloud:
@@ -92,14 +101,15 @@ def main():
                     flag = "--native-replay-live" if mode == "vad" else "--native-replay"
                     log = folder / f"{n}-{mode}.log"
                     err = log.with_suffix(".err")
+                    env_args = ["--env", f"EMV_TEST_VAD_MS={args.vad}"] if args.vad else []
                     subprocess.run(["open", "-nW", app, "--stdout", log, "--stderr", err,
-                                    "--args", flag, *files], check=True, timeout=90)
+                                    *env_args, "--args", flag, *files], check=True, timeout=90)
                     lines = log.read_text().splitlines()
-                    rows = list(records(n, mode, lines))
+                    rows = list(records(n, mode, lines, suite))
                     writer.writerows(rows)
                     f.flush()
                     print(n, mode, [r["status"] for r in rows], flush=True)
-                    if len(lines) < len(TESTS):
+                    if len(lines) < len(suite):
                         raise SystemExit("Interrupted. Check EMV permissions, network and foreground focus.")
 
 

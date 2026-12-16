@@ -12,6 +12,16 @@ final class RouteTests {
     equal(try Router.route("指向 2 号", in: list), .point(2))
     equal(try Router.route("Click Search", in: list), .click(2))
     equal(try Router.route("停下！"), .stop)
+    equal(try Router.route("请帮我点击搜索", in: list), .click(1))
+    equal(try Router.route("把鼠标移动到搜索按钮", in: list), .point(1))
+    equal(try Router.route("能不能帮我向下滚动一点"), .scroll(180))
+    equal(try Router.route("麻烦你帮我打开一个新标签页"), .key(.newTab))
+    equal(try Router.route("Please open the find bar"), .key(.find))
+    equal(try Router.route("帮我不要点击搜索", in: list), .stop)
+    yes(Router.navigation(Target(1, "今天", "AXButton", .zero)))
+    no(Router.navigation(Target(1, "今天提交", "AXButton", .zero)))
+    no(Router.navigation(Target(1, "今天", "AXLink", .zero)))
+    no(Router.navigation(Target(1, "支付", "AXButton", .zero)))
   }
   func testReject() throws {
     for text in ["别点击搜索", "不要点击增加。", "请先不要往下翻", "Don't click Search", "Do not open this"] {

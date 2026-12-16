@@ -1,58 +1,6 @@
 import AppKit
 import VoiceCore
 
-/// A visible target in a different process. The counter changes only in this
-/// process, and its callback sends an acknowledgement over an anonymous pipe.
-@MainActor final class ButtonLab: NSObject {
-  static let names = ["增加", "减少", "重置"]
-  private let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 456, height: 164),
-    styleMask: [.titled, .closable], backing: .buffered, defer: false)
-  private let count = NSTextField(labelWithString: "0")
-  private var value = 0
-  private var serial = 0
-  static func run() async throws {
-    let lab = ButtonLab()
-    lab.show()
-    try await Task.sleep(for: .seconds(100))
-    withExtendedLifetime(lab) {}
-  }
-  func show() {
-    window.isReleasedWhenClosed = false
-    window.title = "EMV · 合成语音回放"
-    window.appearance = NSAppearance(named: .darkAqua)
-    window.backgroundColor = NSColor(srgbRed: 0.05, green: 0.1, blue: 0.12, alpha: 1)
-    let note = NSTextField(labelWithString: "独立进程  ·  未使用麦克风")
-    note.frame = NSRect(x: 20, y: 105, width: 308, height: 28)
-    note.font = .systemFont(ofSize: 16, weight: .semibold)
-    note.textColor = .systemMint
-    count.frame = NSRect(x: 330, y: 99, width: 104, height: 40)
-    count.font = .monospacedDigitSystemFont(ofSize: 27, weight: .bold)
-    count.alignment = .right
-    window.contentView?.addSubview(note)
-    window.contentView?.addSubview(count)
-    for (i, name) in Self.names.enumerated() {
-      let b = NSButton(title: name, target: self, action: #selector(hit))
-      b.tag = i
-      b.bezelStyle = .rounded
-      b.controlSize = .large
-      b.frame = NSRect(x: 15 + 143 * i, y: 32, width: 140, height: 48)
-      window.contentView?.addSubview(b)
-    }
-    window.center()
-    window.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
-  }
-  @objc private func hit(_ b: NSButton) {
-    let received = Latency.now()
-    serial += 1
-    value = b.tag == 0 ? value + 1 : b.tag == 1 ? max(0, value - 1) : 0
-    count.stringValue = String(value)
-    print(serial, b.title, received)
-    fflush(stdout)
-  }
-}
-
 /// One-step experiment. This is deliberately NOT a CLI for operating arbitrary
 /// applications. There is no PID, label, URL or other desktop input argument.
 /// All discovery and dispatch are pinned to the child spawned by this instance.
@@ -104,7 +52,7 @@ import VoiceCore
       else { throw Problem("测试窗口已更换") }
       scene.targets = scene.targets.filter { $0.role == "AXButton" && names.contains($0.name) }
       guard scene.targets.count == names.count, Set(scene.targets.map(\.name)) == names else {
-        throw Problem("未找到全部三个专用测试按钮")
+        throw Problem("未找到全部专用测试按钮")
       }
       return scene
     }
@@ -144,12 +92,17 @@ import VoiceCore
       action = direct
       clock.record["method"] = "local"
     } else if let planner, !text.isEmpty, !Desktop.privateName(text) {
-      // Only the three public fixture labels are eligible as context.
+      // Only public fixture labels are eligible as context.
       try await Task.detached { try scene.checked() }.value
       _ = try checkedBase()
       let t = Latency.now()
+      var first: Double?
       let step = try await Network.plan(
-        planner, text: text, app: "EMV 计数器练习区", targets: scene.targets)
+        planner, text: text, app: "EMV 任务清单与计数器", targets: scene.targets
+      ) {
+        first = Latency.now() - t
+      }
+      if let first { clock.record["model_first_ms"] = first }
       clock.record["plan_ms"] = Latency.now() - t
       clock.record["method"] = "deepseek"
       action = step.action
@@ -158,7 +111,7 @@ import VoiceCore
     }
     guard case .click(let id) = action, let t = scene.targets.first(where: { $0.id == id }),
       ButtonLab.names.contains(t.name), t.role == "AXButton", scene.pid == child.processIdentifier
-    else { throw Problem("只接受专用子窗口的三个按钮") }
+    else { throw Problem("只接受专用子窗口的固定按钮") }
     _ = try checkedBase()
     let delivery = try await Desktop.dispatch(.click(id), scene, point: t.center) {
       overlay.move(to: t.center, click: true) { clock.draw = Latency.now() }
@@ -180,7 +133,7 @@ import VoiceCore
     defer { host.close() }
     try await host.launch()
     try await Task.sleep(for: .milliseconds(350))
-    for name in ButtonLab.names {
+    for name in ButtonLab.counterNames {
       let scene = try await host.observe().value
       let c = Clock()
       c.final = Latency.now()
@@ -215,17 +168,22 @@ import VoiceCore
   }
   private func turn(_ data: Data, key: String, planner: PlannerConfig?, live: Bool) async throws {
     let c = Clock()
-    let start = Latency.now()
     let duration = Double(data.count) / 32
-    let tail = start + duration
     let scan = try observe()
+    let start = Latency.now()
+    Network.warmPlanner(planner)
+    let tail = start + duration
     let audio = ReplayPCM(data, live: live)
     defer {
       audio.cancel()
       scan.cancel()
       c.dispatch?.cancel()
     }
-    try await Network.transcribe(key: key, audio: audio.stream, silence: live ? 320 : nil) {
+    let requested =
+      Int(ProcessInfo.processInfo.environment["EMV_TEST_VAD_MS"] ?? "") ?? SpeechWire.fastSilence
+    let silence = SpeechWire.silenceChoices.contains(requested) ? requested : SpeechWire.fastSilence
+    c.record["silence_ms"] = live ? silence : 0
+    try await Network.transcribe(key: key, audio: audio.stream, silence: live ? silence : nil) {
       [weak self] event in
       await self?.event(event, c, scan: scan, planner: planner)
     }
@@ -268,6 +226,7 @@ import VoiceCore
     case .final(let text):
       guard c.final == nil else { return }
       c.final = now
+      overlay.clearDraft()
       c.text = text
       c.dispatch = Task {
         let scene = try await scan.value

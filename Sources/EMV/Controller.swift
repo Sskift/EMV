@@ -12,6 +12,7 @@ struct Measurements {
   var path: String = "等待指令"
   var origin = Latency.now()
   var fromVAD = false
+  var useAcousticTail = false
   var total: Double? { dispatched.map { $0 + (asr ?? 0) } }
 }
 @MainActor final class Control: ObservableObject {
@@ -21,6 +22,7 @@ struct Measurements {
   @Published var working = false
   @Published var meter: Float = 0
   @Published var canDrive = false
+  @Published var quickNavigation = false
   @Published var hasASR = false
   @Published var hasLLM = false
   @Published var trusted = AXIsProcessTrusted()
@@ -31,12 +33,13 @@ struct Measurements {
   @Published var shareLabels = UserDefaults.standard.bool(forKey: "shareLabels") {
     didSet {
       UserDefaults.standard.set(shareLabels, forKey: "shareLabels")
+      if !shareLabels { quickNavigation = false }
       cancelPlanning()
     }
   }
   @Published var silence =
     UserDefaults.standard.integer(forKey: "silence") > 0
-    ? UserDefaults.standard.integer(forKey: "silence") : 320
+    ? UserDefaults.standard.integer(forKey: "silence") : SpeechWire.fastSilence
   {
     didSet { UserDefaults.standard.set(silence, forKey: "silence") }
   }
@@ -77,6 +80,8 @@ struct Measurements {
   private var numbered: Scene?
   private var labelClock: Double = 0
   private var end: Double?
+  private var acousticTail: Double?
+  private var previousFinal: Double = 0
   private var approvalPanel: NSPanel?
   private var awaiting: CheckedContinuation<Bool, Never>?
   private var approvalTimeout: Task<Void, Never>?
@@ -206,6 +211,8 @@ struct Measurements {
     let token = UUID()
     session = token
     prepare(false)
+    acousticTail = nil
+    previousFinal = 0
     let voice = speechKey
     listening = true
     live = handsFree
@@ -218,10 +225,12 @@ struct Measurements {
         guard session == token, listening, !Task.isCancelled else { return }
         guard granted else { throw Problem("请允许 EMV 使用麦克风") }
         micGranted = true
-        let audio = try mic.open { [weak self] value in
+        if shareLabels || isLab { Network.warmPlanner(planner) }
+        let audio = try mic.open { [weak self] value, tail in
           Task { @MainActor in
             guard self?.session == token else { return }
             self?.meter = min(1, value * 3)
+            self?.acousticTail = tail
           }
         }
         message = handsFree ? "连续聆听 · 再按快捷键停止" : "正在听 · 松开提交"
@@ -273,6 +282,7 @@ struct Measurements {
     case .began:
       if live {
         prepare(false)
+        if shareLabels || isLab { Network.warmPlanner(planner) }
         transcript = ""
       }
     case .ended: end = Latency.now()
@@ -287,7 +297,7 @@ struct Measurements {
       draft(s)
     case .final(let s):
       guard !invalidated else { return }
-      submit(s)
+      submit(s, byVoice: true)
     default: break
     }
   }
@@ -379,7 +389,7 @@ struct Measurements {
   }
   private func draft(_ text: String) {
     guard let context = initial else { return }
-    if hypothesis == text { return }
+    if let hypothesis, Router.token(hypothesis) == Router.token(text) { return }
     cancelPlanning()
     hypothesis = text
     let turn = utterance
@@ -405,7 +415,7 @@ struct Measurements {
       guard spec, !prefetchUsed, text.count >= 5, !Desktop.privateName(text), let planner,
         shareLabels || isLab
       else { return }
-      try? await Task.sleep(for: .milliseconds(170))
+      try? await Task.sleep(for: .milliseconds(45))
       guard turn == utterance, hypothesis == text, !invalidated, !working, !prefetchUsed,
         Latency.now() - started < 650
       else { return }
@@ -416,7 +426,7 @@ struct Measurements {
       }
     }
   }
-  private func submit(_ raw: String, forcePlanner: Bool = false) {
+  private func submit(_ raw: String, forcePlanner: Bool = false, byVoice: Bool = false) {
     let origin = Latency.now()
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else {
@@ -438,7 +448,14 @@ struct Measurements {
     working = true
     problem = false
     transcript = text
-    metric = Measurements(asr: end.map { max(0, origin - $0) }, origin: origin, fromVAD: live)
+    let detected = acousticTail.flatMap { t -> Double? in
+      guard byVoice, t > previousFinal, t <= origin, origin - t < 10000 else { return nil }
+      return t
+    }
+    if byVoice { previousFinal = origin }
+    metric = Measurements(
+      asr: (detected ?? end).map { max(0, origin - $0) }, origin: origin, fromVAD: live,
+      useAcousticTail: detected != nil)
     end = nil
     let partial = hypothesis.map { Router.token($0) == Router.token(text) } == true ? prefetch : nil
     let signature = version
@@ -613,7 +630,8 @@ struct Measurements {
         self.metric.draw = Latency.now() - self.metric.origin
       }
     }
-    let needsClick = clicking && (remote || Router.requiresApproval(label))
+    let canNavigate = quickNavigation && shareLabels && Router.navigation(target)
+    let needsClick = clicking && ((remote && !canNavigate) || Router.requiresApproval(label))
     let needsText =
       remote
       && {

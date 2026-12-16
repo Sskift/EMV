@@ -34,7 +34,9 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         chunks=[b': ping\n\n',b'data: {"choices":[{"delta":{"reasoning_content":"C 1"}}]}\n\n',
                 b'data: {"choices":[{"delta":{"content":"C 1"}}]}\n\n']
-        if request!="truncated":
+        if request=="unexpected":
+            chunks=[b'data: {"choices":[{"delta":{"content":"S 600\\n"}}]}\n\n']
+        elif request!="truncated":
             chunks.append(b'data: {"choices":[{"delta":{"content":"2\\nC 7"}}]}\n\n')
         for part in chunks:
             self.wfile.write(part[:11])
@@ -47,5 +49,5 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),Endpoint) as server:
     env=dict(os.environ,EMV_FIXTURE_PORT=str(server.server_port))
     subprocess.run([binary],env=env,check=True,timeout=15)
     server.shutdown()
-assert observed==["normal","retry","retry","truncated","redirect"],observed
+assert observed==["normal","retry","retry","truncated","redirect","unexpected"],observed
 print("PASS network: streaming, 422 compatibility, truncated response and redirect")

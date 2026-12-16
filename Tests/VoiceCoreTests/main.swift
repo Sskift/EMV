@@ -25,6 +25,24 @@ func expectError<T>(
     fatalError("expected failure", file: file, line: line)
   } catch { passed += 1 }
 }
+var tail = VoiceTail()
+func samples(_ frames: [Int16], _ at: Double) {
+  frames.withUnsafeBufferPointer { tail.observe($0, blockEnd: at) }
+}
+let silence = [Int16](repeating: 0, count: 320)
+let voiced = [Int16](repeating: 1200, count: 320)
+samples(silence, 20)
+isNil(tail.end)
+samples(voiced + silence, 60)
+equal(tail.end, 40)
+samples(silence, 80)
+equal(tail.end, 40)
+samples(voiced, 100)
+equal(tail.end, 100)
+samples([Int16](repeating: 20, count: 320), 120)
+equal(tail.end, 100)
+samples(voiced, .nan)
+equal(tail.end, 100)
 let route = RouteTests()
 let wire = ProtocolTests()
 try route.testLocal()
@@ -42,6 +60,11 @@ try wire.testNoTruncation()
 try wire.testDecoder()
 try wire.testEndpoint()
 
+yes(PlannerWire.useSelection(text: "帮我找到星标", targets: route.list, history: []))
+no(PlannerWire.useSelection(text: "先点击搜索再输入内容", targets: route.list, history: []))
+no(PlannerWire.useSelection(text: "下一个标签页", targets: route.list, history: []))
+no(PlannerWire.useSelection(text: "帮我看看", targets: [], history: []))
+no(PlannerWire.useSelection(text: "帮我看看", targets: route.list, history: ["点击 搜索"]))
 var gate = SpeechGate()
 equal(gate.accept(.init(event: .began, item: "a")), .began)
 equal(gate.accept(.init(event: .partial("向上"), item: "a")), .partial("向上"))
@@ -66,7 +89,7 @@ if let port = ProcessInfo.processInfo.environment["EMV_FIXTURE_PORT"], let n = I
     let step = try await Network.plan(config, text: prompt, app: "Fixture", targets: fixture)
     equal(step.action, .click(12))
   }
-  for prompt in ["truncated", "redirect"] {
+  for prompt in ["truncated", "redirect", "unexpected"] {
     do {
       _ = try await Network.plan(config, text: prompt, app: "Fixture", targets: fixture)
       fatalError("should have refused invalid response")

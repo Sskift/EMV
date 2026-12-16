@@ -50,6 +50,7 @@ import VoiceCore
       withExtendedLifetime(child) {}
     case "--native-check": try await Fixture.test()
     case "--buttons-child": try await ButtonLab.run()
+    case "--task-window": try await ButtonLab.run(interactive: true)
     case "--native-dry": try await NativeReplay.dry()
     case "--native-replay", "--native-replay-live":
       let key = try Vault.get(Vault.asr)
@@ -173,7 +174,9 @@ import VoiceCore
       let source = ReplayPCM(d, live: live)
       let stream = source.stream
       defer { source.cancel() }
-      try await Network.transcribe(key: speech, audio: stream, silence: live ? 320 : nil) { e in
+      try await Network.transcribe(
+        key: speech, audio: stream, silence: live ? SpeechWire.fastSilence : nil
+      ) { e in
         await self.event(e, planner: planner, bench: bench)
       }
       do { try await actionWork?.value } catch {

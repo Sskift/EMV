@@ -13,7 +13,7 @@ final class Microphone {
     if status == .notDetermined { return await AVCaptureDevice.requestAccess(for: .audio) }
     return status == .authorized
   }
-  func open(meter: @escaping @Sendable (Float) -> Void) throws -> PCMStream {
+  func open(meter: @escaping @Sendable (Float, Double?) -> Void) throws -> PCMStream {
     let node = engine.inputNode
     let source = node.outputFormat(forBus: 0)
     guard source.sampleRate > 0, source.channelCount > 0,
@@ -26,8 +26,8 @@ final class Microphone {
     let split = Packetizer(converter, target, continuation, meter)
     node.installTap(
       onBus: 0, bufferSize: AVAudioFrameCount(source.sampleRate * 0.02), format: source
-    ) { input, _ in
-      split.write(input)
+    ) { input, when in
+      split.write(input, when: when)
     }
     active = true
     engine.prepare()
@@ -55,17 +55,25 @@ private final class Packetizer: @unchecked Sendable {
   let converter: AVAudioConverter
   let format: AVAudioFormat
   let stream: PCMStream.Continuation
-  let meter: @Sendable (Float) -> Void
+  let meter: @Sendable (Float, Double?) -> Void
+  private var tail = VoiceTail()
   init(
     _ converter: AVAudioConverter, _ format: AVAudioFormat, _ stream: PCMStream.Continuation,
-    _ meter: @escaping @Sendable (Float) -> Void
+    _ meter: @escaping @Sendable (Float, Double?) -> Void
   ) {
     self.converter = converter
     self.format = format
     self.stream = stream
     self.meter = meter
   }
-  func write(_ input: AVAudioPCMBuffer) {
+  func write(_ input: AVAudioPCMBuffer, when: AVAudioTime) {
+    let now = Latency.now()
+    let hardwareEnd =
+      when.isHostTimeValid
+      ? AVAudioTime.seconds(forHostTime: when.hostTime) * 1000 + Double(input.frameLength) * 1000
+        / input.format.sampleRate : now
+    let blockEnd =
+      (hardwareEnd <= now + 10 && hardwareEnd > now - 500) ? min(hardwareEnd, now) : now
     let capacity =
       AVAudioFrameCount(ceil(Double(input.frameLength) * 16000 / input.format.sampleRate)) + 128
     guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
@@ -88,7 +96,8 @@ private final class Packetizer: @unchecked Sendable {
     let n = Int(out.frameLength)
     var peak: Float = 0
     for i in stride(from: 0, to: n, by: 8) { peak = max(peak, abs(Float(data[i])) / 32768) }
-    meter(peak)
+    tail.observe(UnsafeBufferPointer(start: data, count: n), blockEnd: blockEnd)
+    meter(peak, tail.end)
     for start in stride(from: 0, to: n, by: 640) {
       let d = Data(bytes: data.advanced(by: start), count: 2 * min(640, n - start))
       if case .dropped = stream.yield(d) {

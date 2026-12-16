@@ -230,7 +230,9 @@ struct Dashboard: View {
           Text(c.metric.path).font(.caption).foregroundStyle(accent)
         }
         HStack(spacing: 8) {
-          metric(c.metric.fromVAD ? "断句 → 定稿" : "松键 → 定稿", c.metric.asr)
+          metric(
+            c.metric.useAcousticTail ? "估计音尾 → 定稿" : c.metric.fromVAD ? "断句 → 定稿" : "松键 → 定稿",
+            c.metric.asr)
           metric("推理等待", c.metric.plan)
           metric("定稿 → 首绘", c.metric.draw)
           metric("定稿 → 派发", c.metric.dispatched)
@@ -254,13 +256,12 @@ struct Dashboard: View {
         }
         SecureField("豆包语音 API Key", text: $asr).textFieldStyle(.roundedBorder).controlSize(.large)
         HStack {
-          Text("实时低延迟 · 只在聆听时上传音频").font(.caption).foregroundStyle(faint)
+          Text("短停顿会断句，长指令建议按键说话").font(.caption).foregroundStyle(faint)
           Spacer()
           Picker("断句", selection: $c.silence) {
-            Text("200 ms").tag(200)
-            Text("320 ms").tag(320)
-            Text("500 ms").tag(500)
-            Text("800 ms").tag(800)
+            ForEach(SpeechWire.silenceChoices, id: \.self) { value in
+              Text("\(value) ms").tag(value)
+            }
           }.frame(width: 145)
         }
       }.modifier(Panel())
@@ -274,7 +275,8 @@ struct Dashboard: View {
         TextField("模型 ID", text: $c.model)
         SecureField("推理 API Key", text: $llm)
         Toggle("允许把指令、应用名及可见控件名称发给推理服务", isOn: $c.shareLabels)
-        Toggle("提前推理稳定的临时稿，每句最多额外请求一次", isOn: $c.spec)
+        Toggle("提前推理临时稿，每句最多额外请求一次", isOn: $c.spec)
+        Toggle("本次运行允许模型直接点击少数导航项，如今天、已加星标", isOn: $c.quickNavigation).disabled(!c.shareLabels)
         Text("练习区可直接测试模型。桌面关闭共享时仅用本机规则。不会上传截图。").font(.system(size: 11)).foregroundStyle(faint)
       }.textFieldStyle(.roundedBorder).controlSize(.large).modifier(Panel())
       HStack {

@@ -12,11 +12,33 @@ public enum Network {
   private static let session: URLSession = {
     let c = URLSessionConfiguration.ephemeral
     c.urlCache = nil
+    c.httpCookieStorage = nil
+    c.urlCredentialStorage = nil
     c.httpShouldSetCookies = false
     c.timeoutIntervalForResource = 360
     c.timeoutIntervalForRequest = 12
     return URLSession(configuration: c, delegate: NoRedirect(), delegateQueue: nil)
   }()
+
+  @MainActor private static var warmedHost: String?
+  @MainActor private static var warmedAt: Double = -.infinity
+  /// A root HEAD establishes a connection during speech without sending a
+  /// prompt, credentials, UI context or audio. A 404 at the origin root is OK.
+  /// Do not guess endpoints on custom hosts. Share the actual planner session.
+  @MainActor public static func warmPlanner(_ config: PlannerConfig?) {
+    guard let config, let host = config.endpoint.host?.lowercased(),
+      host.hasSuffix(".maas.aliyuncs.com"), config.endpoint.scheme == "https",
+      config.endpoint.port == nil,
+      let root = URL(string: "https://" + host + "/")
+    else { return }
+    let now = Latency.now()
+    if warmedHost == host && now - warmedAt < 45000 { return }
+    warmedAt = now
+    warmedHost = host
+    var req = URLRequest(url: root, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+    req.httpMethod = "HEAD"
+    session.dataTask(with: req) { _, _, _ in }.resume()
+  }
 
   public static func plan(
     _ config: PlannerConfig, text: String, app: String, targets: [Target],
@@ -35,13 +57,22 @@ public enum Network {
       var parser = FirstLine()
       for try await line in bytes.lines {
         try Task.checkCancellation()
-        if first && line.hasPrefix("data:") {
+        let command = try parser.read(line)
+        if first && parser.hasContent {
           onToken()
           first = false
         }
-        if let command = try parser.read(line) {
-          return try PlannerWire.decode(
+        if let command {
+          let step = try PlannerWire.decode(
             command, targets: Array(targets.prefix(100)), userText: text)
+          if PlannerWire.useSelection(text: text, targets: targets, history: history) {
+            guard !step.more else { throw Problem("单步选择不能继续执行") }
+            switch step.action {
+            case .click, .point, .none: break
+            default: throw Problem("单步选择仅允许点击或指向目标")
+            }
+          }
+          return step
         }
       }
       // An EOF can be a severed connection halfway through a target number.

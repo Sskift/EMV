@@ -47,6 +47,7 @@ import VoiceCore
     }
     row("打开 EMV", #selector(show))
     row("模型设置…", #selector(settings))
+    row("打开练习任务清单", #selector(taskList))
     menu.addItem(.separator())
     row(controller.live ? "停止聆听     ⌃⌥L" : "连续聆听     ⌃⌥L", #selector(live))
     row("文字指令     ⌃⌥K", #selector(bar))
@@ -63,6 +64,14 @@ import VoiceCore
     controller.stop(silent: true)
     controller.showSettings = true
     show()
+  }
+  @objc func taskList() {
+    controller.stop(silent: true)
+    guard let binary = Bundle.main.executableURL else { return }
+    let demo = Process()
+    demo.executableURL = binary
+    demo.arguments = ["--task-window"]
+    do { try demo.run() } catch { controller.fail(Problem("无法打开练习任务清单")) }
   }
   @objc func stop() { controller.stop() }
   @objc func bar() { controller.commandBar.present() }
@@ -97,7 +106,7 @@ import VoiceCore
         }
       }
       application.setActivationPolicy(
-        ["--fixture-child", "--buttons-child"].contains(CommandLine.arguments[1])
+        ["--fixture-child", "--buttons-child", "--task-window"].contains(CommandLine.arguments[1])
           ? .regular
           : (CommandLine.arguments[1].hasPrefix("--native-replay")
             || CommandLine.arguments[1] == "--native-dry" ? .accessory : .prohibited))

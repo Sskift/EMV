@@ -39,6 +39,17 @@ final class ProtocolTests {
     let targets = [Target(12, "测试", "AXButton", .zero)]
     equal(try PlannerWire.decode("C 12+", targets: targets), Step(.click(12), true))
     equal(try PlannerWire.decode("D", targets: targets), Step(nil))
+    equal(try PlannerWire.decode("12", targets: targets), Step(.click(12)))
+    equal(try PlannerWire.decode("12+", targets: targets), Step(.click(12), true))
+    for s in ["012", "-1", "+12", "1", "12 3", "12.0", "12++", "0", "12abc"] {
+      expectError(try PlannerWire.decode(s, targets: targets))
+    }
+    var digits = FirstLine()
+    isNil(try digits.read(#"data: {"choices":[{"delta":{"content":"1"}}]}"#))
+    yes(digits.hasContent)
+    equal(
+      try digits.read(#"data: {"choices":[{"delta":{"content":"2"},"finish_reason":"stop"}]}"#),
+      "12")
     for x in [
       "C 1", "C 12 C 2", "click 200 300", "K send", "S -9999", "S -9223372036854775808",
       "open /etc", "T text", "D+",

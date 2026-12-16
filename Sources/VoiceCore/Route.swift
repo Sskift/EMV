@@ -93,19 +93,19 @@ public enum Router {
     bind("停止|停|停下|取消|别动|算了|stop|cancel|暂停", .stop)
     bind("下滑|往下滑|向下滚动|往下滚动|向下滚|往下滚|下滚|下翻|向下翻页|往下翻|下一页|往下|向下|scroll down|page down", .scroll(600))
     bind("上滑|往上滑|向上滚动|往上滚动|向上滚|往上滚|上滚|上翻|向上翻页|往上翻|上一页|往上|向上|scroll up|page up", .scroll(-600))
-    bind("往下一点|向下一点|下滑一点|往下滚一点", .scroll(180))
-    bind("往上一点|向上一点|上滑一点|往上滚一点", .scroll(-180))
-    bind("查找|页内查找|页面查找|find", .key(.find))
-    bind("后退|返回上一页|go back|back", .key(.back))
+    bind("往下一点|向下一点|下滑一点|往下滚一点|向下滚一点|往下滑一点|向下滚动一点|往下挪一点", .scroll(180))
+    bind("往上一点|向上一点|上滑一点|往上滚一点|向上滚一点|往上滑一点|向上滚动一点|往上挪一点", .scroll(-180))
+    bind("查找|页内查找|页面查找|打开查找栏|在页面中查找|页面内查找|调出查找框|find|open the find bar", .key(.find))
+    bind("后退|返回上一页|回到上一页|回到之前的页面|退回上一页|go back|back", .key(.back))
     bind("前进|go forward", .key(.forward))
     bind("切换到下一个标签页|切到下一个标签页|下一个标签页|下个标签|下一个标签|下个标签页|next tab", .key(.nextTab))
     bind("切换到上一个标签页|切到上一个标签页|上一个标签页|上个标签|上一个标签|上个标签页|previous tab", .key(.previousTab))
-    bind("新建标签页|新标签页|打开新标签页|new tab", .key(.newTab))
+    bind("新建标签页|新标签页|打开新标签页|开个新标签页|打开一个新标签页|新建一个标签页|新开一个标签页|new tab|open a new tab", .key(.newTab))
     bind("放大|放大一点|zoom in", .key(.zoomIn))
     bind("缩小|缩小一点|zoom out", .key(.zoomOut))
-    bind("回到顶部|到顶部|回到最上面|go to top", .key(.top))
-    bind("到底部|滚到底部|回到底部|到最下面|go to bottom", .key(.bottom))
-    bind("地址栏|定位地址栏", .key(.address))
+    bind("回到顶部|到顶部|回到最上面|滚动到顶部|滚回顶部|跳到顶部|回到页面顶部|go to top", .key(.top))
+    bind("到底部|滚到底部|回到底部|到最下面|滚动到底部|跳到底部|跳到最下面|到页面底部|go to bottom", .key(.bottom))
+    bind("地址栏|定位地址栏|聚焦地址栏|把光标移到地址栏|选中地址栏|focus address bar", .key(.address))
     bind("全选|select all", .key(.selectAll))
     bind("复制|copy", .key(.copy))
     bind("退出弹窗|按esc|escape", .key(.escape))
@@ -166,11 +166,20 @@ public enum Router {
     }
     return nil
   }
-  public static func query(_ text: String) -> (click: Bool, label: String)? {
+  private static func requestToken(_ text: String) -> String {
     var s = token(text)
-    if s.hasPrefix("请") { s.removeFirst() }
+    for prefix in ["麻烦你帮我", "请你帮我", "请帮我", "能不能帮我", "麻烦帮我", "帮我", "麻烦你", "帮忙", "请你", "请", "please"]
+    where s.hasPrefix(prefix) {
+      s = String(s.dropFirst(prefix.count))
+      break
+    }
+    return s
+  }
+  public static func query(_ text: String) -> (click: Bool, label: String)? {
+    let s = requestToken(text)
     for verb in [
-      "点击一下", "点击", "点一下", "按一下", "点开", "单击", "点", "指向", "指一下", "指给我看", "移到", "移动到", "click",
+      "点击一下", "点击", "点一下", "按一下", "点开", "单击", "点", "指向", "指一下", "指给我看", "把鼠标移到", "把鼠标移动到", "把指针移到",
+      "鼠标移到", "移到", "移动到", "click",
       "pointat", "pointto", "showme",
     ] where s.hasPrefix(verb) {
       let label = String(s.dropFirst(verb.count))
@@ -181,8 +190,7 @@ public enum Router {
   }
   public static func route(_ text: String, in targets: [Target] = []) throws -> Action? {
     let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    var s = token(original)
-    if s.hasPrefix("请") { s.removeFirst() }
+    let s = requestToken(original)
     if let hit = simple[s] { return hit }
     // Veto explicit negative commands before any remote planning. A dictation
     // beginning with "输入" remains a literal even when its contents are negative.
@@ -219,6 +227,18 @@ public enum Router {
       if let only = found.first { return q.click ? .click(only.id) : .point(only.id) }
     }
     return nil
+  }
+  // Only an explicit per-session opt-in may skip a model click prompt, and only
+  // for a small set of read-only navigation labels. Never infer trust by substring.
+  public static func navigation(_ target: Target?) -> Bool {
+    guard let t = target, ["AXTab", "AXButton", "AXRadioButton"].contains(t.role),
+      !requiresApproval(t.name)
+    else { return false }
+    return [
+      "全部", "今天", "昨天", "已加星标", "最近项目", "收件箱", "月视图", "周视图", "日视图", "列表视图", "网格视图", "下一页", "上一页",
+      "all", "today", "yesterday", "starred", "recents", "inbox", "listview", "gridview",
+      "nextpage", "previouspage",
+    ].contains(t.token)
   }
   public static func requiresApproval(_ label: String) -> Bool {
     let t = token(label)
