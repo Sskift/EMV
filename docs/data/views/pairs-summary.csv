@@ -1,0 +1,11 @@
+dataset,group,require_equal_asr,paired_tasks,serial_correct,predict_correct,both_correct_matched,faster,p50_saved_ms
+doubao,all,0,30,21,25,18,12,211.404
+doubao,all,1,30,21,25,17,12,229.794
+doubao,planning,0,8,5,7,5,5,319.776
+doubao,planning,1,8,5,7,5,5,319.776
+doubao,views,0,10,6,9,5,4,386.749
+doubao,views,1,10,6,9,5,4,386.749
+doubao,novel,0,12,10,9,8,3,-39.463
+doubao,novel,1,12,10,9,7,3,-39.375
+qwen-deepseek,all,0,8,6,8,6,6,499.45
+qwen-deepseek,all,1,8,6,8,6,6,499.45

@@ -51,3 +51,21 @@ trial-bench: view-bench
 
 sweep-turns: view-bench
 	swiftc $(BENCH_FLAGS) scripts/sweep-turns.swift -o .build/sweep-turns
+	swiftc $(BENCH_FLAGS) scripts/noise-turns.swift -o .build/noise-turns
+
+.PHONY: pair-plan trace-trigger dispatch-cost
+
+pair-plan: view-bench
+	swiftc $(BENCH_FLAGS) scripts/pair-plan.swift -o .build/pair-plan
+
+trace-trigger: view-bench
+	swiftc $(BENCH_FLAGS) scripts/trace-trigger.swift -o .build/trace-trigger
+
+dispatch-cost: view-bench
+	swiftc $(BENCH_FLAGS) scripts/dispatch-cost.swift -o .build/dispatch-cost
+	swiftc $(BENCH_FLAGS) scripts/label-cost.swift -o .build/label-cost
+	.build/dispatch-cost
+	.build/label-cost
+
+test-views: trial-bench sweep-turns pair-plan trace-trigger
+	python3 scripts/check-views.py $(if $(VIEW_SAMPLES),--samples "$(VIEW_SAMPLES)")
