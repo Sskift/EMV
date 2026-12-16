@@ -218,6 +218,11 @@ public enum Router {
     {
       return .stop
     }
+    if original.contains(where: { "然接随再".contains($0) }),
+      NavigationPair.repeatedDestination(original)
+    {
+      throw Problem("听到重复的后续目标，已停止。请重新说一次")
+    }
     if ["点击击", "点击点击", "点一点", "指向指向"].contains(s) { throw Problem("没有听清目标，请说完整指令") }
     // Only deduplicate pointer previews. Never turn stutter into an extra click.
     if s.hasPrefix("指向"), s.count >= 6, s.count % 2 == 0 {

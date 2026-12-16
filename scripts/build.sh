@@ -3,7 +3,20 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 config="${CONFIG:-release}"
 swift build -c "$config" --product EMV
-bundle="dist/EMV.app"
+# Keep developer bundles out of Spotlight. Never write through a symlink
+# into the authorized install, including a link inside an earlier bundle.
+root=dist/Builds.noindex
+bundle="$root/EMV.app"
+for p in dist "$root" "$bundle"; do
+  if [[ -L "$p" ]]; then
+    echo "Refusing to build through a symlink ($p)." >&2
+    exit 2
+  fi
+done
+if [[ -e "$bundle" && -n "$(find "$bundle" -type l -print -quit)" ]]; then
+  echo "Linked files in the previous bundle. Build stopped." >&2
+  exit 2
+fi
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp Info.plist "$bundle/Contents/"
 cp ".build/$config/EMV" "$bundle/Contents/MacOS/"

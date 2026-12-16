@@ -110,7 +110,7 @@ def install(source, target, apply=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=ROOT / "dist/EMV.app")
+    parser.add_argument("--source", type=Path, default=ROOT / "dist/Builds.noindex/EMV.app")
     parser.add_argument("--apply", action="store_true", help="仅安装首次构建或签名兼容的更新")
     args = parser.parse_args()
     try:

@@ -6,6 +6,22 @@ import subprocess
 import sys
 from urllib.parse import urlparse
 
+from install_guard import TARGET, Refusal, inspect
+
+
+# Updating preferences from a temporary ad-hoc build can point the installed
+# app at credentials it cannot read. Use the actual installed owner by default.
+app = pathlib.Path(sys.argv[1]).expanduser() if len(sys.argv) == 2 else TARGET
+if len(sys.argv) > 2:
+    sys.exit("Usage: python3 scripts/import-bailian.py [installed/EMV.app]")
+try:
+    owner = inspect(app)
+    if TARGET.exists() and (not app.samefile(TARGET) or owner != inspect(TARGET)):
+        sys.exit("Use the installed EMV.app. No credential was read or written.")
+except (Refusal, OSError, ValueError) as exc:
+    sys.exit(str(exc))
+binary = app / "Contents/MacOS/EMV"
+
 db = pathlib.Path.home() / ".cc-switch/cc-switch.db"
 con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
 rows = con.execute(
@@ -22,5 +38,6 @@ if not (url.scheme == "https" and url.hostname and url.hostname.endswith(".maas.
     sys.exit("Not a supported Bailian workspace.")
 cfg = {"base":f"https://{url.hostname}/compatible-mode/v1", "key":env["ANTHROPIC_AUTH_TOKEN"],
        "model":"deepseek-v4.1-flash-1214"}
-binary = pathlib.Path(sys.argv[1] if len(sys.argv)>1 else "dist/EMV.app") / "Contents/MacOS/EMV"
+if inspect(app) != owner:
+    sys.exit("EMV changed during import. No credential was written.")
 subprocess.run([binary, "--configure-planner"], input=json.dumps(cfg).encode(),check=True)

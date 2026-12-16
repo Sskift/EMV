@@ -59,6 +59,19 @@ public struct NavigationPair: Equatable, Sendable {
     }
     return nil
   }
+  /// A repeated object on a follow-up must not fall through to the open
+  /// planner. Never trim it and turn a malformed utterance into a click.
+  static func repeatedDestination(_ text: String) -> Bool {
+    guard let (_, right) = halves(text), let query = Router.query(right) else { return false }
+    let label = query.label
+    for name in detailNames where label.hasPrefix(name) && label.count > name.count {
+      let repeated = String(label.dropFirst(name.count))
+      if repeated.count > 1 && name.hasSuffix(repeated) { return true }
+    }
+    guard label.count >= 4, label.count.isMultiple(of: 2) else { return false }
+    let half = String(label.prefix(label.count / 2))
+    return label == half + half && Router.navigation(Target(1, half, "AXButton", .zero))
+  }
   public static func parse(_ text: String) -> NavigationPair? {
     guard let (left, right) = halves(text), let query = Router.query(right),
       !query.label.isEmpty, Router.number(query.label) == nil,

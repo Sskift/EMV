@@ -26,4 +26,9 @@ assert "SecKeychainSetUserInteractionAllowed(false)" in vault
 assert "interactionNotAllowed = true" in vault
 assert "SecKeychainSetUserInteractionAllowed(true)" not in allcode
 assert "kSecUseAuthenticationContext" in vault
+importer = (root.parent / "scripts/import-bailian.py").read_text()
+build = (root.parent / "scripts/build.sh").read_text()
+assert "else TARGET" in importer and "dist/" not in importer
+assert importer.index("inspect(app)") < importer.index("sqlite3.connect")
+assert "dist/Builds.noindex" in build and "Applications/" not in build
 print("PASS source audit · only the microphone button requests consent")

@@ -11,6 +11,7 @@ import VoiceCore
   for (s, i) in [
     ("先显示全部任务。", 7), ("展示所有的项目", 7), ("先给我看今天的任务", 2), ("先列出今天要做的事", 2), ("我想看已经做完的任务", 4),
     ("帮我找出带星标的事项", 5), ("只看没做完的事", 3),
+    ("我想看一下那些还没有做完的任务", 3), ("只看这些已经完成的事项", 4), ("展示一下那些带星标的项目", 5),
   ] {
     try TargetCheck.verify(Step(.click(i)), text: s, targets: time)
     for other in time where other.id != i {
@@ -26,9 +27,30 @@ import VoiceCore
   no(split?.accepts("帮我找出打了星号的任务，任务。") == true)
   isNil(Branches.proposal("帮我找出删除", targets: time))
   isNil(Branches.proposal("帮我找出打了叉号", targets: time))
+  let det = Branches.proposal("请帮我看看这些已", targets: time)
+  yes(det?.accepts("请帮我看看这些已经完成的事项。") == true)
+  no(det?.accepts("请帮我看看今天已经完成的事项。") == true)
+  no(det?.accepts("请帮我看看这些已经完成的事项，先别点。") == true)
+  isNil(Branches.proposal("我想看一下", targets: time))
+  isNil(Branches.proposal("帮我把一下那些", targets: settings))
+  let longer = Branches.proposal("我想看一下那些还没有", targets: time)
+  yes(longer?.accepts("我想看一下那些还没有做完的任务。") == true)
+  no(longer?.accepts("我想看一下那些还没有做完的任务和项目。") == true)
+  let mail = Branches.proposal("找出那些", targets: [t(9, "已读"), t(8, "未读")])
+  yes(mail?.accepts("找出那些还没读的邮件。") == true)
+  no(mail?.accepts("找出那些还没读的邮件，删除。") == true)
   let count = Branches.proposal("请把这个数", targets: settings)
   yes(count?.accepts("请把这个数减去1。") == true)
   no(count?.accepts("请把这个数减去10。") == true)
+  for t in [
+    "先帮我找出带星标的任务，然后点击查看详情详情。", "先显示所有的项目，然后点击查看详情详情。",
+    "查看今天的任务，随后点详细信息信息。", "先列出今天的任务，然后点全部全部",
+  ] {
+    expectError(try Router.route(t))
+    isNil(NavigationPair.parse(t))
+  }
+  isNil(try Router.route("先列出今天的任务，然后点击查看详情。"))
+  equal(try Router.route("输入先列出今天的任务，然后点击查看详情详情"), .type("先列出今天的任务，然后点击查看详情详情"))
   let pair = NavigationPair.parse("先列出今天要做的事，然后点击查看详情。")!
   equal(pair.first, "先列出今天要做的事")
   equal(pair.label, "查看详情")

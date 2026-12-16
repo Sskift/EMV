@@ -18,7 +18,10 @@ public enum Branches {
     // earlier candidate no longer buys any useful lookahead.
     for cut in 0...min(7, max(0, s.count - 2)) {
       let prefix = String(s.dropLast(cut))
-      guard let last = prefix.last, "把个这看出示选到找览".contains(last) else { continue }
+      guard let last = prefix.last,
+        "把个这看出示选到找览些".contains(last)
+          || (cut > 0 && prefix.hasSuffix("一下"))
+      else { continue }
       let groups = forecast(prefix, targets: targets)
       if !groups.isEmpty
         && (cut == 0
@@ -47,7 +50,15 @@ public enum Branches {
     for polite in ["请", "麻烦", "你", "先", "帮我", "先"] where root.hasPrefix(polite) {
       root = String(root.dropFirst(polite.count))
     }
+    // Keep these particles in every model input and in the exact acceptance
+    // test. They only affect which vocabulary we can *try*. Avoid spending a
+    // second request at "一下" before a noun or determiner has arrived.
+    let demonstrative = root.hasSuffix("那些") || root.hasSuffix("这些")
+    if demonstrative { root = String(root.dropLast(2)) }
+    let polite = root.hasSuffix("一下")
+    if polite { root = String(root.dropLast(2)) }
     if ["把", "把这个", "把这", "把那个"].contains(root) {
+      guard !demonstrative && !polite else { return [] }
       // Choose a domain only on surfaces with visible opposing controls.
       // The model must still select a concrete control for each whole request.
       if has(["增加", "加", "+", "increment", "increase", "加一", "加1", "增大"]),
@@ -56,7 +67,7 @@ public enum Branches {
         let subjects = ["数字", "数", root == "把" ? "这个数字" : "数值", "计数器"]
         add(subjects, ["加1", "加一", "增加1"])
         add(subjects, ["减1", "减去1", "减去一"])
-        add(subjects, ["清零", "归零", "变回零"])
+        add(subjects, ["清零", "归零", "变回0"])
       } else if has(["提高音量", "增大音量", "音量加", "volumeup"])
         && has(["降低音量", "减小音量", "音量减", "volumedown"])
       {
@@ -81,8 +92,13 @@ public enum Branches {
         if has(["全部", "all"]) { add(["全部", "所有"], ["任务", "事项", "项目", "的任务", "的项目", "的事项"]) }
         if groups.count < 3 && stars { add(["带星标", "打了星号", "打了星标"], items) }
       } else if tasks {
-        add(["已完成", "已经做完", "做完"], items)
-        add(["未完成", "没做完", "还没做完"], items)
+        if demonstrative || polite {
+          add(["已完成", "已经完成", "已经做完"], items)
+          add(["未完成", "还没有做完", "还没做完"], items)
+        } else {
+          add(["已完成", "已经做完", "做完"], items)
+          add(["未完成", "没做完", "还没做完"], items)
+        }
         if stars { add(["带星标", "打了星号", "打了星标"], items) }
       } else if has(["未读", "unread"]) && has(["已读", "read"]) {
         let endings = ["消息", "邮件", "的邮件", "的通知", "的消息"]

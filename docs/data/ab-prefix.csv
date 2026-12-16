@@ -1,0 +1,7 @@
+round,mode,command,expected,status,first_ms,action_ms,reasoning,hit,finish
+1,variants,列出今天,5,200,429.22,510.82,0,1,stop
+2,variants,我想看已经做完,8,200,407.89,508.7,0,1,stop
+3,variants,只看没做完,7,200,598.81,655.06,0,1,stop
+4,variants,我想看一下那些还没有做完,7,200,385.01,481.79,0,1,stop
+5,variants,帮我找出，打了星号,6,200,398.17,470.54,0,0,stop
+6,variants,只显示带星标,6,200,419.09,501.45,0,1,stop

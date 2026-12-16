@@ -46,10 +46,15 @@ def synthesize(directory, cases):
     for name in cases:
         speech = directory / (name + ".aiff")
         audio = directory / (name + ".pcm")
-        subprocess.run(["say", "-v", "Tingting", "-r", "195", "-o", speech, name], check=True)
+        # The older challenge set used Tingting's default speed and kept its
+        # native trailing silence. Reproduce the input samples byte for byte.
+        rate = "180" if name in CHALLENGE else "195"
+        subprocess.run(["say", "-v", "Tingting", "-r", rate, "-o", speech, name], check=True)
+        filters = [] if name in CHALLENGE else [
+            "-af", "areverse,silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.04,areverse"
+        ]
         subprocess.run([
-            "ffmpeg", "-nostdin", "-v", "error", "-i", speech,
-            "-af", "areverse,silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.04,areverse",
+            "ffmpeg", "-nostdin", "-v", "error", "-i", speech, *filters,
             "-ac", "1", "-ar", "16000", "-f", "s16le", audio
         ], check=True)
         if not 3200 <= audio.stat().st_size <= 20 * 32000:

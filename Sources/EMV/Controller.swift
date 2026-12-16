@@ -56,6 +56,7 @@ struct Measurements {
   }
   @Published var transcript = ""
   @Published var metric = Measurements()
+  @Published var dispatchHistory = DispatchHistory()
   @Published var labCount = 0
   @Published var labText = ""
   @Published var labButton = ""
@@ -762,6 +763,7 @@ struct Measurements {
         if case .type = action { return true }
         return false
       }()
+    let firstDispatch = metric.dispatched == nil
     let shown = lab || !drive || needsClick || needsText
     if shown { draw() }
     func protectContinuousTurn() async throws {
@@ -823,6 +825,12 @@ struct Measurements {
       route += " · 预览"
     }
     guard command == id else { return }
+    if firstDispatch, !lab, drive, metric.useAcousticTail, metric.dispatched != nil {
+      dispatchHistory.record(
+        acousticToFinal: metric.asr, finalToSend: metric.dispatched, modelWait: metric.plan,
+        live: metric.fromVAD, remote: remote, reviewed: needsClick || needsText,
+        exercise: practice?.processIdentifier == scene.pid)
+    }
     // A preview or pointer-only command must not count as a desktop action.
     if lab, metric.dispatched == nil {
       switch action {

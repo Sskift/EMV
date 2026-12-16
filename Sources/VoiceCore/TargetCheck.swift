@@ -14,7 +14,8 @@ public enum TargetCheck {
     "的事", "任务", "事项", "项目", "邮件", "消息", "通知", "内容", "日程", "安排", "列表", "分类", "视图",
   ]
   static let canonical: [String: String] = [
-    "所有": "全部", "已做完": "已完成", "已经做完": "已完成", "做完": "已完成", "没做完": "未完成", "还没做完": "未完成",
+    "所有": "全部", "已经完成": "已完成", "已做完": "已完成", "已经做完": "已完成", "做完": "已完成", "没做完": "未完成",
+    "还没做完": "未完成",
     "还没有做完": "未完成", "带星标": "已加星标", "打了星标": "已加星标", "打了星号": "已加星标",
   ]
   static func filterKey(_ text: String) -> String? {
@@ -26,6 +27,11 @@ public enum TargetCheck {
     }
     guard let verb = views.first(where: { request.hasPrefix($0) }) else { return nil }
     request = String(request.dropFirst(verb.count))
+    for markers in [["一下"], ["这些", "那些"]] {
+      if let marker = markers.first(where: { request.hasPrefix($0) }) {
+        request = String(request.dropFirst(marker.count))
+      }
+    }
     if let noun = nouns.first(where: { request.count > $0.count && request.hasSuffix($0) }) {
       request = String(request.dropLast(noun.count))
     }

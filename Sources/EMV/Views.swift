@@ -57,6 +57,7 @@ struct Dashboard: View {
   @State private var llm = ""
   @State private var microphonePending = false
   @State private var microphoneAsked = false
+  @State private var showHistory = false
   private var microphoneSettings: Bool {
     microphoneAsked || AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined
   }
@@ -250,6 +251,13 @@ struct Dashboard: View {
       VStack(alignment: .leading, spacing: 10) {
         HStack {
           Text("本次延迟").font(.headline)
+          Button {
+            showHistory.toggle()
+          } label: {
+            Image(systemName: "chart.bar.xaxis")
+          }.buttonStyle(.plain).foregroundStyle(accent).help("查看本次运行的语音派发统计")
+            .accessibilityLabel("语音派发统计")
+            .popover(isPresented: $showHistory, arrowEdge: .top) { history }
           Spacer()
           if let full = c.metric.fullPlan {
             Text("模型全程 " + String(format: "%.0f ms", full)).font(.caption).foregroundStyle(faint)
@@ -267,6 +275,45 @@ struct Dashboard: View {
         }
       }.padding(.horizontal, 5)
     }
+  }
+  private var history: some View {
+    let rows = c.dispatchHistory.summaries()
+    return VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        Text("说完到首个系统动作").font(.headline)
+        Spacer()
+        Button("清除统计") { c.dispatchHistory = DispatchHistory() }.disabled(rows.isEmpty)
+      }
+      if rows.isEmpty {
+        Text("还没有语音派发记录。按住 ⌃⌥空格说一句话，松开后成功发出桌面动作即可计时。")
+          .fixedSize(horizontal: false, vertical: true)
+      } else {
+        Grid(alignment: .trailing, horizontalSpacing: 15, verticalSpacing: 10) {
+          GridRow {
+            Text("毫秒").gridColumnAlignment(.leading)
+            Text("定稿")
+            Text("等模型")
+            Text("P50")
+            Text("P95")
+            Text("<500 / 次数")
+          }.foregroundStyle(.secondary)
+          ForEach(rows, id: \.group) { row in
+            GridRow {
+              Text(row.group.rawValue)
+              Text(String(format: "%.0f", row.speech))
+              Text(row.wait.map { String(format: "%.1f", $0) } ?? "—")
+              Text(String(format: "%.0f", row.median)).bold()
+              Text(String(format: "%.0f", row.p95))
+              Text("\(row.under500) / \(row.count)")
+            }
+          }
+        }.monospacedDigit()
+      }
+      Text("从本机估计音尾计时。定稿和等待模型各列为中位数。只统计实际发出的首个动作，未核验任务是否正确。预览、面板练习和未执行的指令不计。")
+        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Text("仅在内存保留最近 100 次耗时和分组，退出清空。")
+        .font(.caption).foregroundStyle(.secondary)
+    }.padding(18).frame(width: 495, alignment: .leading)
   }
   private func run(_ remote: Bool) {
     let line = text.isEmpty ? "点击增加" : text
