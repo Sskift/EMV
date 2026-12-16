@@ -42,16 +42,18 @@ public enum Network {
 
   public static func plan(
     _ config: PlannerConfig, text: String, app: String, targets: [Target],
-    history: [String] = [], onToken: @escaping () -> Void = {}
+    history: [String] = [], alternatives: [String] = [], allowRetry: Bool = true,
+    onToken: @escaping () -> Void = {}
   ) async throws -> Step {
-    for off in [true, false] {
+    for off in allowRetry ? [true, false] : [true] {
       try Task.checkCancellation()
       let req = try PlannerWire.request(
-        config, text: text, app: app, targets: targets, history: history, thinkingOff: off)
+        config, text: text, app: app, targets: targets, history: history, thinkingOff: off,
+        alternatives: alternatives)
       let (bytes, response) = try await session.bytes(for: req)
       defer { bytes.task.cancel() }
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-      if off && [400, 422].contains(status) { continue }
+      if allowRetry && off && [400, 422].contains(status) { continue }
       guard status == 200 else { throw Problem("推理请求失败 · HTTP \(status)") }
       var first = true
       var parser = FirstLine()
@@ -79,6 +81,19 @@ public enum Network {
       throw Problem("模型连接提前结束，未执行")
     }
     throw Problem("请检查模型参数")
+  }
+
+  public static func timedPlan(
+    _ config: PlannerConfig, proposal: Proposal, app: String, targets: [Target],
+    allowRetry: Bool = true
+  ) async throws -> PlanTimes {
+    let start = Latency.now()
+    var first: Double?
+    let step = try await plan(
+      config, text: proposal.text, app: app, targets: targets, alternatives: proposal.alternatives,
+      allowRetry: allowRetry && proposal.source == .final
+    ) { first = Latency.now() }
+    return PlanTimes(step, start: start, first: first, end: Latency.now())
   }
 
   public static func transcribe(

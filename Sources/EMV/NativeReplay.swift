@@ -9,6 +9,9 @@ import VoiceCore
   private let pipe = Pipe()
   private let overlay = Overlay()
   private var serial = 0
+  private let mode =
+    OverlapMode(rawValue: ProcessInfo.processInfo.environment["EMV_TEST_STRATEGY"] ?? "") ?? .serial
+  private let phrases = PhraseMemory()
   private var base: Scene?
   private func launch() async throws {
     guard AXIsProcessTrusted() else { throw Problem("EMV 未获得辅助功能权限") }
@@ -27,6 +30,7 @@ import VoiceCore
       if let window {
         var b = Scene.front(front)
         b.window = window
+        b.app = "EMV 任务清单与计数器"
         base = b
         return
       }
@@ -47,14 +51,20 @@ import VoiceCore
     let pinned = try checkedBase()
     let names = Set(ButtonLab.names)
     return Task.detached(priority: .userInitiated) {
-      var scene = Desktop.scan(pinned)
-      guard let w = pinned.window, let latest = scene.window, CFEqual(w, latest)
-      else { throw Problem("测试窗口已更换") }
-      scene.targets = scene.targets.filter { $0.role == "AXButton" && names.contains($0.name) }
-      guard scene.targets.count == names.count, Set(scene.targets.map(\.name)) == names else {
-        throw Problem("未找到全部专用测试按钮")
+      let t = Latency.now()
+      for n in 0...2 {
+        try Task.checkCancellation()
+        var scene = Desktop.scan(pinned)
+        guard let w = pinned.window, let latest = scene.window, CFEqual(w, latest)
+        else { throw Problem("测试窗口已更换") }
+        scene.targets = scene.targets.filter { $0.role == "AXButton" && names.contains($0.name) }
+        if scene.targets.count == names.count, Set(scene.targets.map(\.name)) == names {
+          scene.cost = Latency.now() - t
+          return scene
+        }
+        if n < 2 { try await Task.sleep(for: .milliseconds(36)) }
       }
-      return scene
+      throw Problem("未找到全部专用测试按钮")
     }
   }
   private func receipt(_ name: String) async throws -> Double {
@@ -76,6 +86,8 @@ import VoiceCore
   }
 
   private final class Clock {
+    var plan: PlanningTurn?
+    var lastPartial: String?
     var draw: Double?
     var final: Double?
     var ready: Double?
@@ -88,26 +100,42 @@ import VoiceCore
   {
     _ = try checkedBase()
     let action: Action?
+    var selected: Step?
     if let direct = try Router.route(text, in: scene.targets) {
+      clock.plan?.discard()
       action = direct
       clock.record["method"] = "local"
     } else if let planner, !text.isEmpty, !Desktop.privateName(text) {
       // Only public fixture labels are eligible as context.
       try await Task.detached { try scene.checked() }.value
       _ = try checkedBase()
+      let plan = clock.plan ?? PlanningTurn(.serial, memory: phrases, allowRetry: false)
       let t = Latency.now()
-      var first: Double?
-      let step = try await Network.plan(
-        planner, text: text, app: "EMV 任务清单与计数器", targets: scene.targets
-      ) {
-        first = Latency.now() - t
-      }
-      if let first { clock.record["model_first_ms"] = first }
-      clock.record["plan_ms"] = Latency.now() - t
+      let result = try await plan.resolve(text, in: scene, planner: planner)
+      clock.record["plan_wait_ms"] = Latency.now() - t
+      if let first = result.first { clock.record["model_first_ms"] = first - result.start }
+      clock.record["plan_ms"] = result.end - result.start
+      clock.record["model_start_from_final_ms"] = result.start - (clock.final ?? t)
+      clock.record["model_end_from_final_ms"] = result.end - (clock.final ?? t)
+      clock.record["source"] = plan.work.source.rawValue
+      clock.record["recovered"] = plan.work.recovered
       clock.record["method"] = "deepseek"
-      action = step.action
+      selected = result.step
+      action = result.step.action
     } else {
       throw Problem("未获得可执行的测试指令")
+    }
+    clock.record["drafts"] = clock.plan?.work.launches ?? 0
+    if action == .stop {
+      let fd = pipe.fileHandleForReading.fileDescriptor
+      let quiet = await Task.detached {
+        var token = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        return poll(&token, 1, 220) == 0
+      }.value
+      guard quiet else { throw Problem("停止指令收到意外回执") }
+      clock.record["route"] = "veto"
+      clock.record["action"] = "停止"
+      return
     }
     guard case .click(let id) = action, let t = scene.targets.first(where: { $0.id == id }),
       ButtonLab.names.contains(t.name), t.role == "AXButton", scene.pid == child.processIdentifier
@@ -126,6 +154,7 @@ import VoiceCore
     clock.record["final_to_send_ms"] = sent - end
     clock.record["send_to_receive_ms"] = received - sent
     clock.record["route"] = delivery.route
+    if let selected { clock.plan?.completed(text, in: scene, step: selected) }
   }
   /// Local verification on the same path, with no Keychain or network access.
   static func dry(onResult: ((String, Double, Double, Double) -> Void)? = nil) async throws {
@@ -168,7 +197,10 @@ import VoiceCore
   }
   private func turn(_ data: Data, key: String, planner: PlannerConfig?, live: Bool) async throws {
     let c = Clock()
+    c.plan = PlanningTurn(mode, memory: phrases, allowRetry: false)
     let duration = Double(data.count) / 32
+    var acoustic = VoiceTail()
+    data.withUnsafeBytes { acoustic.observe($0.bindMemory(to: Int16.self), blockEnd: duration) }
     let scan = try observe()
     let start = Latency.now()
     Network.warmPlanner(planner)
@@ -178,6 +210,7 @@ import VoiceCore
       audio.cancel()
       scan.cancel()
       c.dispatch?.cancel()
+      c.plan?.cancel()
     }
     let requested =
       Int(ProcessInfo.processInfo.environment["EMV_TEST_VAD_MS"] ?? "") ?? SpeechWire.fastSilence
@@ -188,20 +221,30 @@ import VoiceCore
       await self?.event(event, c, scan: scan, planner: planner)
     }
     try await c.dispatch?.value
-    guard let final = c.final, let f = c.record["final_to_send_ms"] as? Double,
-      let total = c.record["send_to_receive_ms"] as? Double
-    else { throw Problem("未收到完整转写与按钮回执") }
-    let sent = final + f
+    guard let final = c.final else { throw Problem("未收到完整转写") }
     c.record["text"] = c.text
     c.record["mode"] = live ? "vad" : "release"
+    c.record["strategy"] = mode.rawValue
     c.record["audio_ms"] = duration
     c.record["asr_ms"] = final - tail
-    c.record["tail_to_send_ms"] = sent - tail
-    c.record["tail_to_receive_ms"] = sent - tail + total
-    c.record["start_to_send_ms"] = sent - start
+    if let offset = c.record["model_start_from_final_ms"] as? Double {
+      c.record["model_start_from_tail_ms"] = final - tail + offset
+    }
+    if c.record["route"] as? String != "veto" {
+      guard let f = c.record["final_to_send_ms"] as? Double,
+        let total = c.record["send_to_receive_ms"] as? Double
+      else { throw Problem("未收到完整转写与按钮回执") }
+      let sent = final + f
+      c.record["tail_to_send_ms"] = sent - tail
+      c.record["tail_to_receive_ms"] = sent - tail + total
+      c.record["start_to_send_ms"] = sent - start
+      if let voiceEnd = acoustic.end { c.record["voiced_to_send_ms"] = sent - start - voiceEnd }
+    }
     if let t = c.ready { c.record["ready_ms"] = t - start }
     if let t = c.partial { c.record["first_partial_ms"] = t - start }
-    if c.draw == nil { try await Task.sleep(for: .milliseconds(100)) }
+    if c.draw == nil, c.record["route"] as? String != "veto" {
+      try await Task.sleep(for: .milliseconds(100))
+    }
     if let t = c.draw { c.record["tail_to_draw_ms"] = t - tail }
     print(try SpeechWire.encode(c.record))
     fflush(stdout)
@@ -215,12 +258,23 @@ import VoiceCore
     case .partial(let s):
       if c.partial == nil { c.partial = now }
       overlay.say("合成回放", s, hold: true)
-      if let q = Router.query(s), let name = ButtonLab.names.first(where: { $0 == q.label }) {
-        Task {
-          guard let scene = try? await scan.value, c.final == nil,
-            let t = scene.targets.first(where: { $0.name == name })
-          else { return }
-          overlay.move(to: t.center, draft: true)
+      c.lastPartial = s
+      Task {
+        guard let scene = try? await scan.value, c.final == nil, c.lastPartial == s,
+          (try? checkedBase()) != nil
+        else { return }
+        do {
+          if let direct = try Router.route(s, in: scene.targets) {
+            c.plan?.discard()
+            if let t = scene.targets.first(where: { $0.id == direct.id }) {
+              overlay.move(to: t.center, draft: true)
+            }
+          } else if let planner {
+            c.plan?.offer(s, in: scene, planner: planner)
+          }
+        } catch {
+          c.plan?.discard()
+          overlay.clearDraft()
         }
       }
     case .final(let text):

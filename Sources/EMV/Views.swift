@@ -227,6 +227,9 @@ struct Dashboard: View {
         HStack {
           Text("本次延迟").font(.headline)
           Spacer()
+          if let full = c.metric.fullPlan {
+            Text("模型全程 " + String(format: "%.0f ms", full)).font(.caption).foregroundStyle(faint)
+          }
           Text(c.metric.path).font(.caption).foregroundStyle(accent)
         }
         HStack(spacing: 8) {
@@ -275,9 +278,10 @@ struct Dashboard: View {
         TextField("模型 ID", text: $c.model)
         SecureField("推理 API Key", text: $llm)
         Toggle("允许把指令、应用名及可见控件名称发给推理服务", isOn: $c.shareLabels)
-        Toggle("提前推理临时稿，每句最多额外请求一次", isOn: $c.spec)
+        Toggle("边听边推理 · 终稿一致再执行，每句最多提前请求两次", isOn: $c.spec)
         Toggle("本次运行允许模型直接点击少数导航项，如今天、已加星标", isOn: $c.quickNavigation).disabled(!c.shareLabels)
-        Text("练习区可直接测试模型。桌面关闭共享时仅用本机规则。不会上传截图。").font(.system(size: 11)).foregroundStyle(faint)
+        Text("提前推理会发送临时稿和预测句。成功用语只在内存保留 5 分钟。关闭共享后桌面仅用本机规则。").font(.system(size: 11))
+          .foregroundStyle(faint)
       }.textFieldStyle(.roundedBorder).controlSize(.large).modifier(Panel())
       HStack {
         VStack(alignment: .leading, spacing: 4) {

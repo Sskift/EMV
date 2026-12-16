@@ -214,8 +214,8 @@ struct ReplayPCM {
     sender = Task { @MainActor in
       let clock = ContinuousClock()
       let begin = clock.now
-      for i in stride(from: 0, to: sample.count, by: 1280) {
-        let end = min(i + 1280, sample.count)
+      for i in stride(from: 0, to: sample.count, by: SpeechWire.packetBytes) {
+        let end = min(i + SpeechWire.packetBytes, sample.count)
         try await Task.sleep(
           until: begin.advanced(by: .microseconds(Int(Double(end) * 1000 / 32))), clock: clock)
         yield.yield(sample[i..<end])

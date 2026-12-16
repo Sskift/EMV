@@ -21,7 +21,7 @@ final class Microphone {
         commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false),
       let converter = AVAudioConverter(from: source, to: target)
     else { throw Problem("没有可用的麦克风") }
-    let (stream, continuation) = PCMStream.makeStream(bufferingPolicy: .bufferingOldest(150))
+    let (stream, continuation) = PCMStream.makeStream(bufferingPolicy: .bufferingOldest(300))
     output = continuation
     let split = Packetizer(converter, target, continuation, meter)
     node.installTap(
@@ -98,8 +98,9 @@ private final class Packetizer: @unchecked Sendable {
     for i in stride(from: 0, to: n, by: 8) { peak = max(peak, abs(Float(data[i])) / 32768) }
     tail.observe(UnsafeBufferPointer(start: data, count: n), blockEnd: blockEnd)
     meter(peak, tail.end)
-    for start in stride(from: 0, to: n, by: 640) {
-      let d = Data(bytes: data.advanced(by: start), count: 2 * min(640, n - start))
+    for start in stride(from: 0, to: n, by: SpeechWire.packetBytes / 2) {
+      let d = Data(
+        bytes: data.advanced(by: start), count: 2 * min(SpeechWire.packetBytes / 2, n - start))
       if case .dropped = stream.yield(d) {
         stream.finish(throwing: Problem("网络未跟上录音，本次操作已取消"))
         return

@@ -13,9 +13,6 @@ struct Scene {
   var cost: Double = 0
   var rect: CGRect = .zero
   var captured = Latency.now()
-  var fingerprint: String {
-    targets.map { "\($0.id)\($0.role)\($0.name)\($0.frame.origin)" }.joined(separator: "|")
-  }
   var browser: Bool {
     [
       "com.google.Chrome", "com.apple.Safari", "company.thebrowser.Browser", "org.mozilla.firefox",

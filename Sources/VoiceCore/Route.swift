@@ -194,8 +194,22 @@ public enum Router {
     if let hit = simple[s] { return hit }
     // Veto explicit negative commands before any remote planning. A dictation
     // beginning with "输入" remains a literal even when its contents are negative.
-    if ["不要", "先不要", "别", "不用", "不必", "不许", "停止操作", "取消操作", "donot", "don't", "don’t", "dontclick"]
-      .contains(where: { s.hasPrefix($0) })
+    if [
+      "不要", "先不要", "先别", "先不", "别", "暂时别", "暂时不要", "别再", "不用", "不必", "不许", "停止操作", "取消操作", "donot",
+      "don't", "don’t", "dontclick",
+    ]
+    .contains(where: { s.hasPrefix($0) }) {
+      return .stop
+    }
+    // Corrections and late vetoes cannot be turned into a single click.
+    // Dictated text stays literal.
+    if !["输入", "键入", "type "].contains(where: { original.lowercased().hasPrefix($0) }),
+      quotedInput(original) == nil,
+      [
+        "不对", "说错了", "点错了", "算了", "先别", "不要点", "别点", "先不要", "还是不要", "别操作", "取消操作", "停一下", "不要了",
+        "never mind", "actuallydon't", "waitdon't", "nevermind",
+      ]
+      .contains(where: { s.contains($0) })
     {
       return .stop
     }

@@ -6,6 +6,9 @@ import VoiceCore
 struct Measurements {
   var asr: Double?
   var plan: Double?
+  var fullPlan: Double?
+  var overlap: ProposalSource?
+  var draftCount = 0
   var pointer: Double?
   var dispatched: Double?
   var draw: Double?
@@ -34,6 +37,7 @@ struct Measurements {
     didSet {
       UserDefaults.standard.set(shareLabels, forKey: "shareLabels")
       if !shareLabels { quickNavigation = false }
+      phrases.clear()
       cancelPlanning()
     }
   }
@@ -43,9 +47,10 @@ struct Measurements {
   {
     didSet { UserDefaults.standard.set(silence, forKey: "silence") }
   }
-  @Published var spec = UserDefaults.standard.bool(forKey: "spec") {
+  @Published var spec = UserDefaults.standard.object(forKey: "spec") as? Bool ?? true {
     didSet {
       UserDefaults.standard.set(spec, forKey: "spec")
+      phrases.clear()
       cancelPlanning()
     }
   }
@@ -72,10 +77,11 @@ struct Measurements {
   private var motionTask: Task<Void, Never>?
   private var observation: Task<Scene, Never>?
   private var pinned: Task<Scene, Never>?
-  private var prefetch: Task<Step, Error>?
+  private let phrases = PhraseMemory()
+  private var planning: PlanningTurn?
+  private var rescan: Task<Void, Never>?
+  private var refreshed: Scene?
   private var hypothesis: String?
-  private var version: String?
-  private var prefetchUsed = false
   private var initial: Scene?
   private var numbered: Scene?
   private var labelClock: Double = 0
@@ -119,6 +125,7 @@ struct Measurements {
     }
   }
   func save(_ asr: String, _ llm: String) {
+    phrases.clear()
     stop(silent: true)
     do {
       let url = base.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -178,7 +185,7 @@ struct Measurements {
     utterance = UUID()
     invalidated = false
     end = nil
-    prefetchUsed = false
+    planning = PlanningTurn(spec ? .predict : .serial, memory: phrases)
     problem = false
     initial = lab ? labScene() : NSWorkspace.shared.frontmostApplication.map(Scene.front)
     if isLab { initial = labScene() }
@@ -315,10 +322,12 @@ struct Measurements {
     }
   }
   private func cancelPlanning() {
-    prefetch?.cancel()
-    prefetch = nil
+    planning?.cancel()
+    planning = nil
     hypothesis = nil
-    version = nil
+    rescan?.cancel()
+    rescan = nil
+    refreshed = nil
   }
   func invalidateCommand() {
     command = UUID()
@@ -350,7 +359,9 @@ struct Measurements {
     }
   }
   func takeover() {
-    if working || awaitingApproval || (speechTask != nil && !listening) { stop() }
+    if working || awaitingApproval || (speechTask != nil && (!listening || hypothesis != nil)) {
+      stop()
+    }
   }
   func demonstrate() {
     guard !busy else { return }
@@ -400,23 +411,52 @@ struct Measurements {
     message = "请说「点击 2 号」"
     overlay.say("编号", "\(scene.targets.count) 个控件 · 10 秒内说出编号")
   }
+  // Refresh a potentially stale AX snapshot while the user is still speaking.
+  // A slow rescan never blocks an otherwise fresh result at finalization.
+  private func refreshDuringSpeech(_ scene: Scene, turn: UUID) {
+    guard rescan == nil, !isLab, trusted, Latency.now() - scene.captured > 1050 else { return }
+    rescan = Task { [weak self] in
+      guard let self else { return }
+      let next = await self.fresh(scene)
+      guard !Task.isCancelled, turn == utterance, !working, !invalidated else { return }
+      rescan = nil
+      guard let w = scene.window, let n = next.window, CFEqual(w, n) else {
+        planning?.discard()
+        return
+      }
+      if !scene.sameSurface(next) { planning?.discard() }
+      refreshed = next
+    }
+  }
   private func draft(_ text: String) {
-    guard let context = initial else { return }
-    if let hypothesis, Router.token(hypothesis) == Router.token(text) { return }
-    cancelPlanning()
+    guard let context = initial, hypothesis != text else { return }
     hypothesis = text
     let turn = utterance
     let current = observation
-    let started = Latency.now()
+    let pin = pinned
     Task {
-      let scene = await current?.value ?? context
+      let startScene = await current?.value ?? context
+      let focus = await pin?.value
       guard turn == utterance, hypothesis == text, !invalidated, !working else { return }
+      let scene = refreshed ?? startScene
+      if !isLab {
+        guard let w = focus?.window, let now = scene.window, CFEqual(w, now),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid
+        else {
+          planning?.discard()
+          overlay.clearDraft()
+          return
+        }
+      }
+      refreshDuringSpeech(scene, turn: turn)
       let local: Action?
       do { local = try Router.route(text, in: scene.targets) } catch {
+        planning?.discard()
         overlay.clearDraft()
         return
       }
       if let a = local {
+        planning?.discard()
         if let id = a.id, let t = scene.targets.first(where: { $0.id == id }) {
           overlay.move(to: t.center, draft: true)
         } else {
@@ -425,18 +465,11 @@ struct Measurements {
         return
       }
       overlay.clearDraft()
-      guard spec, !prefetchUsed, text.count >= 5, !Desktop.privateName(text), let planner,
-        shareLabels || isLab
-      else { return }
-      try? await Task.sleep(for: .milliseconds(45))
-      guard turn == utterance, hypothesis == text, !invalidated, !working, !prefetchUsed,
-        Latency.now() - started < 650
-      else { return }
-      prefetchUsed = true
-      version = scene.fingerprint
-      prefetch = Task {
-        try await Network.plan(planner, text: text, app: scene.app, targets: scene.targets)
+      guard spec, let planner, shareLabels || isLab, appRequest(text) == nil else {
+        planning?.discard()
+        return
       }
+      planning?.offer(text, in: scene, planner: planner)
     }
   }
   private func submit(_ raw: String, forcePlanner: Bool = false, byVoice: Bool = false) {
@@ -470,10 +503,12 @@ struct Measurements {
       asr: (detected ?? end).map { max(0, origin - $0) }, origin: origin, fromVAD: live,
       useAcousticTail: detected != nil)
     end = nil
-    let partial = hypothesis.map { Router.token($0) == Router.token(text) } == true ? prefetch : nil
-    let signature = version
-    if partial == nil { cancelPlanning() }
     hypothesis = nil
+    overlay.clearDraft()
+    let staged = refreshed
+    rescan?.cancel()
+    rescan = nil
+    let pending = byVoice ? planning : nil
     let lab = isLab
     let drive = canDrive && !isLab
     let current = observation
@@ -495,7 +530,7 @@ struct Measurements {
           {
             scene = n
           } else {
-            scene = await current?.value ?? ctx
+            if let staged { scene = staged } else { scene = await current?.value ?? ctx }
             if !lab && trusted && Latency.now() - scene.captured > 1800 {
               scene = await fresh(ctx)
             }
@@ -522,6 +557,7 @@ struct Measurements {
         var local = fast
         if local == nil && !forcePlanner { local = try Router.route(text, in: scene.targets) }
         if local == nil && !forcePlanner { local = appRequest(text) }
+        if local != nil { pending?.discard() }
         var history = [String]()
         var previous: String?
         for index in 0..<5 {
@@ -547,10 +583,15 @@ struct Measurements {
             let start = Latency.now()
             message = "DeepSeek 正在定位控件"
             overlay.say("推理", message, hold: true)
-            if index == 0, let partial, signature == scene.fingerprint {
-              step = try await partial.value
+            if index == 0, let pending {
+              let result = try await pending.resolve(text, in: scene, planner: planner)
+              try Task.checkCancellation()
+              guard command == id else { return }
+              step = result.step
+              metric.fullPlan = result.end - result.start
+              metric.overlap = pending.work.source
+              metric.draftCount = pending.work.launches
             } else {
-              prefetch?.cancel()
               step = try await Network.plan(
                 planner, text: text, app: scene.app, targets: scene.targets, history: history)
             }
@@ -569,18 +610,22 @@ struct Measurements {
           guard previous != label else { throw Problem("模型重复上一步，已暂停") }
           previous = label
           try await perform(action, scene: scene, lab: lab, drive: drive, remote: remote, id: id)
+          guard command == id, !Task.isCancelled else { return }
+          if index == 0, remote, metric.dispatched != nil, spec, lab || shareLabels {
+            pending?.completed(text, in: scene, step: step)
+          }
           history.append(label)
           guard step.more, drive || lab else { return }
           if index == 4 { throw Problem("已达到单次 5 步上限") }
           if lab {
             scene = labScene()
           } else {
-            let old = scene.fingerprint
+            let old = scene.targets
             for delay in [25, 65, 130] {
               try await Task.sleep(for: .milliseconds(delay))
               try await validate(scene)
               scene = await fresh(ctx)
-              if scene.fingerprint != old { break }
+              if scene.targets != old { break }
             }
           }
         }
@@ -707,6 +752,14 @@ struct Measurements {
       switch action {
       case .click, .type, .scroll: metric.dispatched = Latency.now() - metric.origin
       default: break
+      }
+    }
+    if let overlap = metric.overlap {
+      switch overlap {
+      case .phrases: route += " · 预测命中"
+      case .alternatives, .quantity: route += " · 候选命中"
+      case .exact: route += " · 临时稿命中"
+      case .final: if metric.draftCount > 0 { route += " · 按终稿重算" }
       }
     }
     metric.path = route

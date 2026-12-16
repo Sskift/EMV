@@ -100,4 +100,5 @@ equal(try PlannerWire.decode("T", targets: [], userText: "在搜索框输入“E
 expectError(try PlannerWire.decode("T", targets: [], userText: "点击增加"))
 expectError(try PlannerWire.decode("T", targets: [], userText: "输入“foo\nbar”"))
 expectError(try PlannerWire.decode("T", targets: [], userText: "输入“1”和“2”"))
+try await checkOverlap()
 print("PASS \(passed) assertions")
