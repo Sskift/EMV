@@ -94,20 +94,29 @@ struct Measurements {
     trusted = AXIsProcessTrusted()
     if !trusted { canDrive = false }
   }
-  func readKeys() {
+  func loadConfigurationStatus() {
+    hasASR = Vault.configured(Vault.asr)
+    hasLLM = !base.isEmpty && Vault.configured(Vault.modelAccount(base))
+  }
+  private func loadPlannerIfNeeded() {
+    guard hasLLM, planner == nil else { return }
+    do {
+      planner = try PlannerConfig(
+        base: base, model: model, key: Vault.get(Vault.modelAccount(base)))
+    } catch {
+      hasLLM = false
+      fail(error)
+    }
+  }
+  private func loadSpeechIfNeeded() {
+    guard hasASR, speechKey.isEmpty else { return }
     do {
       speechKey = try Vault.get(Vault.asr)
       hasASR = !speechKey.isEmpty
-      planner = nil
-      hasLLM = false
-      if !base.isEmpty {
-        let k = try Vault.get(Vault.modelAccount(base))
-        if !k.isEmpty {
-          planner = try PlannerConfig(base: base, model: model, key: k)
-          hasLLM = true
-        }
-      }
-    } catch { fail(error) }
+    } catch {
+      hasASR = false
+      fail(error)
+    }
   }
   func save(_ asr: String, _ llm: String) {
     stop(silent: true)
@@ -127,7 +136,9 @@ struct Measurements {
       model = name
       UserDefaults.standard.set(url, forKey: "base")
       UserDefaults.standard.set(name, forKey: "model")
-      readKeys()
+      planner = nil
+      loadConfigurationStatus()
+      if !llm.isEmpty { loadPlannerIfNeeded() }
       if !url.isEmpty && !hasLLM { throw Problem("该地址尚未保存推理 Key") }
       message = "配置已保存到本机"
       problem = false
@@ -199,6 +210,7 @@ struct Measurements {
   func start(live handsFree: Bool) {
     stop(silent: true, clearNumbers: false)
     refresh()
+    loadSpeechIfNeeded()
     guard hasASR else {
       showSettings = true
       fail(Problem("请在模型设置里保存豆包语音 Key"))
@@ -211,6 +223,7 @@ struct Measurements {
     let token = UUID()
     session = token
     prepare(false)
+    if shareLabels || isLab { loadPlannerIfNeeded() }
     acousticTail = nil
     previousFinal = 0
     let voice = speechKey
@@ -521,8 +534,9 @@ struct Measurements {
             remote = false
           } else {
             guard !Desktop.privateName(text) else { throw Problem("可能含私密内容，已阻止发送到推理服务") }
-            guard let planner else { throw Problem("本机未匹配指令，请检查目标或配置 DeepSeek") }
             guard lab || shareLabels else { throw Problem("请在模型设置允许发送可见控件名称") }
+            loadPlannerIfNeeded()
+            guard let planner else { throw Problem("本机未匹配指令，请检查目标或配置 DeepSeek") }
             if !lab {
               try await validate(scene)
               try Task.checkCancellation()
@@ -669,8 +683,11 @@ struct Measurements {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid,
           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
         else { throw Problem("未找到已安装的应用或前台已切换") }
-        _ = try await NSWorkspace.shared.openApplication(
-          at: url, configuration: NSWorkspace.OpenConfiguration())
+        let configuration = NSWorkspace.OpenConfiguration()
+        let sent = Latency.now()
+        _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        guard command == id else { return }
+        if metric.dispatched == nil { metric.dispatched = sent - metric.origin }
         route += " · 启动"
       default:
         let delivery = try await Desktop.dispatch(action, scene, point: position) {
@@ -685,7 +702,13 @@ struct Measurements {
       route += " · 预览"
     }
     guard command == id else { return }
-    if metric.dispatched == nil { metric.dispatched = Latency.now() - metric.origin }
+    // A preview or pointer-only command must not count as a desktop action.
+    if lab, metric.dispatched == nil {
+      switch action {
+      case .click, .type, .scroll: metric.dispatched = Latency.now() - metric.origin
+      default: break
+      }
+    }
     metric.path = route
     message = label
     overlay.say(lab ? "练习" : drive ? "EMV" : "预览", label)

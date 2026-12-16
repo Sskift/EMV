@@ -162,12 +162,14 @@ enum Desktop {
     return scene
   }
 
-  private static func send(_ event: CGEvent?, _ scene: Scene) throws {
+  private static func send(_ event: CGEvent?, _ scene: Scene) throws -> Double {
     guard let event else { throw Problem("系统无法创建输入事件") }
     event.setIntegerValueField(.eventSourceUserData, value: tag)
+    let sent = Latency.now()
     event.postToPid(scene.pid)
+    return sent
   }
-  private static func key(_ k: Shortcut, _ scene: Scene) throws {
+  private static func key(_ k: Shortcut, _ scene: Scene) throws -> Delivery {
     guard !k.browserOnly || scene.browser else { throw Problem("这个快捷键仅在浏览器中启用") }
     let pair: (Int, CGEventFlags)
     switch k {
@@ -186,11 +188,14 @@ enum Desktop {
     case .selectAll: pair = (kVK_ANSI_A, .maskCommand)
     case .escape: pair = (kVK_Escape, [])
     }
+    var first: Double?
     for down in [true, false] {
       let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(pair.0), keyDown: down)
       event?.flags = pair.1
-      try send(event, scene)
+      let sent = try send(event, scene)
+      if down { first = sent }
     }
+    return Delivery("CGKey", at: first)
   }
   static func press(_ node: AXUIElement, target: Target, scene: Scene) throws -> Delivery {
     // One AX message for the live identity/geometry check on the critical path.
@@ -210,10 +215,11 @@ enum Desktop {
       }).first(where: { !$0.isEmpty }) == target.name
     else { throw Problem("控件已变化，请重试") }
     try scene.checked()
-    if editable.contains(target.role)
-      && AXUIElementSetAttributeValue(node, "AXFocused" as CFString, kCFBooleanTrue) == .success
-    {
-      return Delivery("AXFocused")
+    if editable.contains(target.role) {
+      let sent = Latency.now()
+      if AXUIElementSetAttributeValue(node, "AXFocused" as CFString, kCFBooleanTrue) == .success {
+        return Delivery("AXFocused", at: sent)
+      }
     }
     var names: CFArray?
     guard AXUIElementCopyActionNames(node, &names) == .success,
@@ -238,13 +244,15 @@ enum Desktop {
       let hit, CFEqual(hit, node)
     else { throw Problem("控件被遮挡或不可点击") }
     try scene.checked()
+    var first: Double?
     for type in [CGEventType.leftMouseDown, .leftMouseUp] {
       let e = CGEvent(
         mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
       e?.setIntegerValueField(.mouseEventClickState, value: 1)
-      try send(e, scene)
+      let sent = try send(e, scene)
+      if type == .leftMouseDown { first = sent }
     }
-    return Delivery("CGEvent")
+    return Delivery("CGEvent", at: first)
   }
   static func execute(_ action: Action, _ scene: Scene, point: CGPoint) throws -> Delivery {
     if case .click = action { try Task.checkCancellation() } else { try scene.checked() }
@@ -258,11 +266,9 @@ enum Desktop {
         scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-dy), wheel2: 0,
         wheel3: 0)
       e?.location = point
-      try send(e, scene)
-      return Delivery("CGScroll")
+      return Delivery("CGScroll", at: try send(e, scene))
     case .key(let k):
-      try key(k, scene)
-      return Delivery("CGKey")
+      return try key(k, scene)
     case .type(let text):
       let root = AXUIElementCreateApplication(scene.pid)
       guard let focused = element(root, "AXFocusedUIElement"), Router.safeText(text),
@@ -275,14 +281,16 @@ enum Desktop {
       if AXUIElementIsAttributeSettable(focused, "AXSelectedText" as CFString, &writable)
         == .success && writable.boolValue
       {
+        let sent = Latency.now()
         guard
           AXUIElementSetAttributeValue(focused, "AXSelectedText" as CFString, text as CFString)
             == .success
         else { throw Problem("输入未得到确认，已停止") }
-        return Delivery("AXSelectedText")
+        return Delivery("AXSelectedText", at: sent)
       }
       // Some web inputs do not expose AXSelectedText. Preserve the clipboard
       // and never put a newline or a key combination into a fallback event.
+      var first: Double?
       var buffer = [UniChar]()
       func flush() throws {
         guard !buffer.isEmpty else { return }
@@ -294,7 +302,8 @@ enum Desktop {
           let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
           event?.flags = []
           event?.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer)
-          try send(event, scene)
+          let sent = try send(event, scene)
+          if first == nil { first = sent }
         }
         buffer.removeAll(keepingCapacity: true)
       }
@@ -304,7 +313,7 @@ enum Desktop {
         buffer.append(contentsOf: code)
       }
       try flush()
-      return Delivery("CGUnicode")
+      return Delivery("CGUnicode", at: first)
     case .point, .stop: return Delivery("预览")
     case .open: throw Problem("未解析应用")
     }

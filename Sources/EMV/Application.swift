@@ -9,7 +9,7 @@ import VoiceCore
   var panel: NSWindow?
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
-    controller.readKeys()
+    controller.loadConfigurationStatus()
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     menu.delegate = self
