@@ -59,7 +59,9 @@ final class Fixture {
   var frontBundle = "fixture"
   var frontLocation: URL?
   var ended = false
+  var instance = 1
   var hit: AXUIElement?
+  var hitStatus = AXError.success
   var hitPoints = [CGPoint]()
   var front = true
   var trusted = true
@@ -99,6 +101,8 @@ final class Fixture {
 }
 
 struct NSRunningApplication {
+  let instance = Fixture.current.instance
+  func isEqual(_ other: NSRunningApplication) -> Bool { instance == other.instance }
   let processIdentifier = Fixture.pid
   let localizedName: String? = "Editor"
   var bundleIdentifier: String? { Fixture.current.frontBundle }
@@ -200,7 +204,7 @@ func AXUIElementCopyElementAtPosition(
   Fixture.current.hitPoints.append(CGPoint(x: CGFloat(x), y: CGFloat(y)))
   Fixture.current.inspectHit?()
   hit = Fixture.current.hit
-  return .success
+  return Fixture.current.hitStatus
 }
 
 let kVK_ANSI_LeftBracket = 1

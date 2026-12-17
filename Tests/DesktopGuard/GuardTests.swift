@@ -825,6 +825,161 @@ private final class Checks {
     }
   }
 
+  func activationNumbers() async throws {
+    func fixture(_ first: AXError = .noValue) -> Fixture {
+      let f = Fixture.reset()
+      f.b["AXChildren"] = [f.button] as NSArray
+      f.root["AXFocusedUIElement"] = f.b
+      f.button["AXTitle"] = "" as NSString
+      f.inspectHit = {
+        f.hitStatus = f.hitPoints.count == 1 ? first : .success
+        f.hit = f.hitPoints.count == 1 ? nil : f.button
+      }
+      return f
+    }
+    let ready = fixture()
+    ready.inspectHit = nil
+    let ordinary = await Desktop.numbersAfterActivation(ready.scene)
+    check(ordinary.isUnnamedNumber(1) && ready.hitPoints.count == 1, "success has no second probe")
+    let foreground = fixture()
+    let normal = Desktop.numberedScene(foreground.scene)
+    check(normal.targets.isEmpty && foreground.hitPoints.count == 1, "no retry when already active")
+    for transient in [AXError.noValue, .cannotComplete] {
+      let f = fixture(transient)
+      let result = await Desktop.numbersAfterActivation(f.scene)
+      check(result.isUnnamedNumber(1) && result.refs[1] === f.button, "recover original binding")
+      check(result.numberedSelection == nil && f.events.isEmpty, "display cannot issue input")
+      check(f.hitPoints.count == 2 && f.hitPoints[0] == f.hitPoints[1], "same location only")
+      try blocked("no implicit click") { try Desktop.execute(.click(1), result, point: .zero) }
+    }
+    for status in [
+      AXError.success, .failure, .illegalArgument, .invalidUIElement,
+      .apiDisabled, .attributeUnsupported, .notImplemented,
+    ] {
+      let f = fixture(status)
+      let result = await Desktop.numbersAfterActivation(f.scene)
+      check(
+        result.targets.isEmpty && f.hitPoints.count == 1 && f.events.isEmpty,
+        "no retry for nil reply with status \(status)")
+    }
+    for status in [AXError.success, .noValue, .cannotComplete] {
+      let f = fixture(status)
+      f.inspectHit = {
+        f.hitStatus = status
+        f.hit = f.fieldB
+      }
+      let result = await Desktop.numbersAfterActivation(f.scene)
+      check(result.targets.isEmpty && f.hitPoints.count == 1, "another element is not a miss")
+    }
+    let named = fixture()
+    named.b["AXChildren"] = [named.button, named.fieldB] as NSArray
+    let partial = await Desktop.numbersAfterActivation(named.scene)
+    check(
+      partial.targets.map(\.name) == ["Editor B"] && named.hitPoints.count == 1,
+      "existing badge suppresses retry")
+    let incomplete = fixture()
+    let bad = AXUIElement("Truncated", role: "AXGroup")
+    bad["AXChildren"] = incomplete.errorField
+    incomplete.b["AXChildren"] = [incomplete.button, bad] as NSArray
+    let gap = await Desktop.numbersAfterActivation(incomplete.scene)
+    check(gap.targets.isEmpty && incomplete.hitPoints.count == 1, "incomplete tree fails closed")
+    let withChrome = fixture()
+    let titleControl = AXUIElement("", role: "AXButton")
+    titleControl["AXSubrole"] = "AXMinimizeButton" as NSString
+    withChrome.b["AXChildren"] = [titleControl, withChrome.button] as NSArray
+    let eligible = await Desktop.numbersAfterActivation(withChrome.scene)
+    check(
+      eligible.isUnnamedNumber(1) && eligible.refs[1] === withChrome.button,
+      "window title controls never count as unnamed buttons")
+    for duplicate in [true, false] {
+      let f = fixture()
+      let second = duplicate ? f.button : AXUIElement("", role: "AXButton")
+      second["AXWindow"] = f.b
+      f.b["AXChildren"] = [f.button, second] as NSArray
+      f.inspectHit = {
+        f.hitStatus = .noValue
+        f.hit = nil
+      }
+      let failed = await Desktop.numbersAfterActivation(f.scene)
+      check(
+        failed.targets.isEmpty && f.hitPoints.count == (duplicate ? 1 : 2),
+        "ambiguous parent or multiple misses cannot authorize a retry")
+    }
+    for i in 0...3 {
+      let f = fixture()
+      let parent = AXUIElement("Container", role: "AXGroup")
+      parent["AXChildren"] = [f.button] as NSArray
+      f.b["AXChildren"] = [parent] as NSArray
+      let base = f.inspectHit!
+      f.inspectHit = {
+        base()
+        guard f.hitPoints.count == 1 else { return }
+        switch i {
+        case 1: parent["AXChildren"] = [] as NSArray
+        case 2: f.b["AXChildren"] = [] as NSArray
+        case 3: f.button["AXParent"] = AXUIElement("Another", role: "AXGroup")
+        default: break
+        }
+      }
+      let nested = await Desktop.numbersAfterActivation(f.scene)
+      check(
+        nested.isUnnamedNumber(1) == (i == 0) && f.hitPoints.count == (i == 0 ? 2 : 1),
+        "only the original attached parent survives \(i)")
+    }
+    let twice = fixture()
+    twice.inspectHit = {
+      twice.hit = nil
+      twice.hitStatus = .noValue
+    }
+    let missed = await Desktop.numbersAfterActivation(twice.scene)
+    check(
+      missed.targets.isEmpty && twice.hitPoints.count == 2, "stop after one additional hit test")
+    let mutations: [(Fixture) -> Void] = [
+      { $0.hit = $0.fieldB }, { $0.front = false }, { $0.instance += 1 }, { $0.ended = true },
+      { $0.trusted = false }, { $0.secure = true }, { $0.frontBundle = "other" },
+      { $0.root["AXFocusedWindow"] = $0.a }, { $0.b["AXTitle"] = "Different" as NSString },
+      { $0.b["AXSheets"] = [$0.sheet] as NSArray }, { $0.button["AXModal"] = kCFBooleanTrue },
+      { $0.button["AXHidden"] = kCFBooleanTrue }, { $0.button["AXEnabled"] = kCFBooleanFalse },
+      { $0.button["AXProtectedContent"] = kCFBooleanTrue },
+      { $0.button["AXTitle"] = "X" as NSString },
+      { $0.button["AXParent"] = $0.a }, { $0.button.pid -= 1 }, { $0.button.actions = [] },
+      { $0.button["AXSize"] = NSValue(size: CGSize(width: 90, height: 30)) },
+      { $0.b["AXChildren"] = [AXUIElement("", role: "AXButton")] as NSArray },
+    ]
+    for (index, mutate) in mutations.enumerated() {
+      for when in [1, 2] {
+        let f = fixture()
+        let ordinary = f.inspectHit!
+        f.inspectHit = {
+          ordinary()
+          if f.hitPoints.count == when { mutate(f) }
+        }
+        let stopped = await Desktop.numbersAfterActivation(f.scene)
+        check(
+          stopped.targets.isEmpty && f.events.isEmpty && f.hitPoints.count == when,
+          "scope changed at probe \(when), case \(index)")
+      }
+    }
+    for when in [1, 2] {
+      let slow = fixture()
+      let first = slow.inspectHit!
+      slow.inspectHit = {
+        first()
+        if slow.hitPoints.count == when { Thread.sleep(forTimeInterval: 0.245) }
+      }
+      let expired = await Desktop.numbersAfterActivation(slow.scene)
+      check(expired.targets.isEmpty && slow.hitPoints.count == when, "discard late result \(when)")
+    }
+    await Task {
+      let f = fixture()
+      f.inspectActions = { withUnsafeCurrentTask { $0?.cancel() } }
+      let cancelled = await Desktop.numbersAfterActivation(f.scene)
+      self.check(
+        cancelled.targets.isEmpty && f.hitPoints.count == 1 && f.events.isEmpty,
+        "cancellation during validation")
+    }.value
+  }
+
   func partialKeypad() throws {
     let bundle = "com.apple.calculator"
     let location = URL(fileURLWithPath: "/System/Applications/Calculator.app")
@@ -1109,6 +1264,7 @@ private enum GuardTests {
     try cases.truncation()
     try cases.numberedHitTesting()
     try cases.unnamedNumbers()
+    try await cases.activationNumbers()
     try cases.calculatorMetadata()
     try cases.partialKeypad()
     try await cases.cancellation()

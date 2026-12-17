@@ -163,7 +163,10 @@ import VoiceCore
     show()
     return true
   }
-  func applicationWillTerminate(_ note: Notification) { controller.stop(silent: true) }
+  func applicationWillTerminate(_ note: Notification) {
+    controller.stop(silent: true)
+    controller.stopObservingDesktop()
+  }
 }
 
 @main enum EMV {

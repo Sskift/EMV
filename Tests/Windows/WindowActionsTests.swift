@@ -665,7 +665,26 @@ private final class Suite {
       let result = try await sim.execute(sim.prepare(.focus, title: "Beta"))
       check(result.success == (scenario == "ok"), "AXRaise needs actual focus \(scenario)")
       check(sim.events == [2], "no retry on \(scenario)")
+      let reads = result.focusReads
+      check(reads.both == (scenario == "ok" ? 1 : 0), "do not merge separate focus receipts")
+      if scenario == "other-app" {
+        check(reads.focusTarget == 1 && reads.frontTarget == 0, "stale front observation")
+      }
+      if scenario == "main-only" {
+        check(reads.mainOnly == 1 && reads.focusTarget == 0, "main alone is not focus")
+      }
+      if scenario == "unfocused" {
+        check(reads.missing == 1 && reads.frontTarget == 1, "absent focus, correct foreground")
+      }
     }
+    let retry = Simulation()
+    retry.afterSend = { $0.transientReads = 1 }
+    let delayed = try await retry.prepare(.focus, title: "Beta").execute(
+      confirmed: false, using: retry, verifyMS: 300)
+    check(delayed.success && delayed.focusReads.transient == 1, "transient read only")
+    check(
+      delayed.focusReads.snapshots == 1 && delayed.focusReads.both == 1 && retry.events == [2],
+      "one raise, one simultaneous front and focus receipt")
     let foreground = Simulation()
     foreground.front = 71
     foreground.state.mainOnly = true

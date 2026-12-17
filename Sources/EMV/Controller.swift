@@ -76,8 +76,17 @@ struct Measurements {
     return panel
   }()
   private var lastApplication: NSRunningApplication?
-  private var foregroundObserver: NSObjectProtocol?
-  private var terminationObserver: NSObjectProtocol?
+  // App/trial lifetime. A new utterance stops the previous command, but
+  // must not unsubscribe from foreground changes between commands.
+  @MainActor private final class DesktopObservation {
+    let center: NotificationCenter
+    var tokens: [NSObjectProtocol] = []
+    init(_ center: NotificationCenter) { self.center = center }
+    deinit {
+      for token in tokens { center.removeObserver(token) }
+    }
+  }
+  private var desktopObservation: DesktopObservation?
   private var answering = false
   private(set) var isLab = false
   private var startingPID: pid_t?
@@ -170,6 +179,7 @@ struct Measurements {
   }
   private var numbered: (scene: Scene, suggested: Bool)?
   private var namedTrial: EditorProof?
+  private(set) var trialFocusReads: WindowActions.FocusReads?
   private var timeline = DispatchTimeline()
   private var labelClock: Double = 0
   private var end: Double?
@@ -182,40 +192,52 @@ struct Measurements {
   private var invalidated = false
 
   var awaitingApproval: Bool { awaiting != nil }
+  private func rememberDesktopApplication(_ app: NSRunningApplication?) {
+    guard let app, app.activationPolicy == .regular, app.processIdentifier != getpid(),
+      !app.isTerminated, WindowOwner.canTarget(app.bundleIdentifier)
+    else { return }
+    lastApplication = app
+    desktopTarget = app.localizedName ?? ""
+  }
+
   func observeDesktop() {
-    guard foregroundObserver == nil else { return }
-    func remember(_ app: NSRunningApplication?) {
-      guard let app, app.activationPolicy == .regular, app.processIdentifier != getpid(),
-        !app.isTerminated, WindowOwner.canTarget(app.bundleIdentifier)
-      else { return }
-      lastApplication = app
-      desktopTarget = app.localizedName ?? ""
-    }
+    guard desktopObservation == nil else { return }
     let workspace = NSWorkspace.shared
-    remember(workspace.frontmostApplication)
-    foregroundObserver = workspace.notificationCenter.addObserver(
-      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-    ) { [weak self] note in
-      guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-        app.activationPolicy == .regular, app.processIdentifier != getpid(), !app.isTerminated,
-        WindowOwner.canTarget(app.bundleIdentifier)
-      else { return }
-      MainActor.assumeIsolated {
-        self?.lastApplication = app
-        self?.desktopTarget = app.localizedName ?? ""
-      }
-    }
-    terminationObserver = workspace.notificationCenter.addObserver(
-      forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
-    ) { [weak self] note in
-      guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-      else { return }
-      MainActor.assumeIsolated {
-        guard let self, app == self.lastApplication else { return }
-        self.lastApplication = nil
-        self.desktopTarget = ""
-      }
-    }
+    let session = DesktopObservation(workspace.notificationCenter)
+    desktopObservation = session
+    session.tokens.append(
+      session.center.addObserver(
+        forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+      ) { [weak self, weak session] note in
+        let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        MainActor.assumeIsolated {
+          guard let self, let session, self.desktopObservation === session else { return }
+          self.rememberDesktopApplication(app)
+        }
+      })
+    session.tokens.append(
+      session.center.addObserver(
+        forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+      ) { [weak self, weak session] note in
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        else { return }
+        MainActor.assumeIsolated {
+          guard let self, let session, self.desktopObservation === session,
+            app == self.lastApplication
+          else { return }
+          self.lastApplication = nil
+          self.desktopTarget = ""
+        }
+      })
+    // Install both observers before sampling. Activation notifications are
+    // never a receipt: each operation still checks the live PID and window.
+    rememberDesktopApplication(workspace.frontmostApplication)
+  }
+
+  func stopObservingDesktop() {
+    desktopObservation = nil
+    lastApplication = nil
+    desktopTarget = ""
   }
   private func reply(_ text: String, _ phase: ReplyPhase) {
     guard replyText != text || replyPhase != phase else { return }
@@ -597,7 +619,11 @@ struct Measurements {
     }
     // numberedScene validates the original and the fresh window around
     // its local scan. Do not read the whole set of children twice more.
-    let job = Task.detached(priority: .userInitiated) { Desktop.numberedScene(scene) }
+    let afterActivation = metric.switched && startingPID.map { $0 > 0 && $0 != scene.pid } == true
+    let job = Task.detached(priority: .userInitiated) {
+      if afterActivation { return await Desktop.numbersAfterActivation(scene) }
+      return Desktop.numberedScene(scene)
+    }
     let snapshot = await withTaskCancellationHandler {
       await job.value
     } onCancel: {
@@ -1702,6 +1728,7 @@ extension Control {
         allowAXActivation: drive && canDrive)
       try Task.checkCancellation()
       guard command == id, canDrive else { throw CancellationError() }
+      if namedTrial != nil && result.sent != nil { trialFocusReads = result.focusReads }
       guard result.success else { throw Problem(result.message) }
       if let sent = result.sent {
         metric.switched = true
@@ -1771,6 +1798,7 @@ extension Control {
       startingPID == source.processIdentifier, trusted, canDrive
     else { throw Problem("固定指令或前台验证失败。") }
     namedTrial = proof
+    trialFocusReads = nil
     defer { namedTrial = nil }
     let begin = Latency.now()
     if early {

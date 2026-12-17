@@ -8,6 +8,18 @@ enum WindowActions {
   typealias Kind = WindowOperation
   typealias Plan = WindowPlan<AXUIElement>
 
+  // Counters for the opt-in TextEdit diagnostic. Record only the existing
+  // checks. No extra desktop reads, PIDs, strings or window references.
+  struct FocusReads: Sendable {
+    var snapshots = 0
+    var transient = 0
+    var frontTarget = 0
+    var focusTarget = 0
+    var mainOnly = 0
+    var missing = 0
+    var both = 0
+  }
+
   struct Result: Sendable {
     let message: String
     let sent: Double?
@@ -17,6 +29,7 @@ enum WindowActions {
     var interrupted = false
     var acceptedCloseRequests = 0
     var observedTermination = false
+    var focusReads = FocusReads()
     // A separate neutral receipt. An observed exit is not a verified AX close.
     var finishedByExit: Bool {
       observedTermination && !interrupted && acceptedCloseRequests == total
@@ -516,6 +529,7 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
     var completed = 0
     var closeAttempts = 0
     var accepted = 0
+    var reads = WindowActions.FocusReads()
     var pending = Dictionary(uniqueKeysWithValues: before.items.map { ($0.id, $0.title) })
     // The user may have moved elsewhere while the plan was queued or AX
     // was reading. Only our own activation may move focus between native
@@ -613,7 +627,13 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
             kind == .fullscreen || item.fullscreen == true ? max(verifyMS, 1800) : verifyMS
           try await verify(within: duration) {
             guard driver.isCurrent(owner) else { throw WindowInstanceLost() }
-            let after = try driver.snapshot(owner)
+            let after: WindowSnapshot<ID>
+            do {
+              after = try driver.snapshot(owner)
+            } catch let transient as WindowReadInProgress {
+              reads.transient += 1
+              throw transient
+            }
             guard !after.modal else { throw Problem("应用正在等待确认，请手动处理对话框。") }
             if requiresConfirmation && !driver.isCurrent(owner) { throw WindowInstanceLost() }
             if requiresConfirmation && after.find(item.id) == nil {
@@ -635,8 +655,15 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
               }
               guard driver.isCurrent(owner) else { throw WindowInstanceLost() }
               let front = driver.front
+              let focused = after.verifiedFocus == item.id
+              reads.snapshots += 1
+              if front == pid { reads.frontTarget += 1 }
+              if focused { reads.focusTarget += 1 }
+              if after.mainOnly { reads.mainOnly += 1 }
+              if after.focused == nil { reads.missing += 1 }
+              if front == pid && focused { reads.both += 1 }
               if let front { try verifySource(front) }
-              return front == pid && after.verifiedFocus == item.id && observed.minimized != true
+              return front == pid && focused && observed.minimized != true
             case .minimize: return observed.title == item.title && observed.minimized == true
             case .restore:
               guard observed.title == item.title, !observed.restoreOnly else { return false }
@@ -655,7 +682,7 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
         ? "已激活 \(owner.name)。" : "已" + summary
       return .init(
         message: message, sent: sent, completed: completed, total: count,
-        acceptedCloseRequests: accepted)
+        acceptedCloseRequests: accepted, focusReads: reads)
     } catch is CancellationError {
       throw CancellationError()
     } catch {
@@ -690,7 +717,8 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
       }
       return .init(
         message: progress + detail, sent: sent, completed: completed, total: count,
-        interrupted: !lastWindow, acceptedCloseRequests: accepted, observedTermination: exited)
+        interrupted: !lastWindow, acceptedCloseRequests: accepted, observedTermination: exited,
+        focusReads: reads)
     }
   }
 

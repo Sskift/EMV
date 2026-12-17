@@ -62,8 +62,11 @@ import VoiceCore
     }
     if mode.edits {
       guard AXIsProcessTrusted(), controller.canDrive else { throw Problem("请先在应用中启用桌面控制。") }
-      editor = try await EditorDocument.open()
     }
+    let desktop = mode.edits || mode.switches
+    if desktop { controller.observeDesktop() }
+    defer { if desktop { controller.stopObservingDesktop() } }
+    if mode.edits { editor = try await EditorDocument.open() }
     defer { controller.stop(silent: true) }
     for (index, audio) in files.enumerated() {
       try Task.checkCancellation()
@@ -394,6 +397,13 @@ extension EditorDocument {
         "document_length": count, "before_location": before.location,
         "before_length": before.length,
       ]
+      if let reads = control.trialFocusReads {
+        row["focus_reads"] = [
+          "snapshots": reads.snapshots, "transient": reads.transient,
+          "front": reads.frontTarget, "focus": reads.focusTarget, "both": reads.both,
+          "main_only": reads.mainOnly, "missing": reads.missing,
+        ]
+      }
       var ok = false
       if let front = m.dispatched, let target = m.afterSwitch, m.switched,
         !control.problem, target >= front
@@ -429,6 +439,10 @@ extension WorkflowTrial {
   static func namedEditor() async throws {
     let control = Control()
     guard AXIsProcessTrusted(), control.canDrive else { throw Problem("请先允许 EMV 控制桌面。") }
+    // Probe.run bypasses AppDelegate. Keep the same workspace subscription
+    // as the resident application across all six alternating commands.
+    control.observeDesktop()
+    defer { control.stopObservingDesktop() }
     let matching = NSRunningApplication.runningApplications(
       withBundleIdentifier: TestUtility.calculator.rawValue)
     guard matching.count == 1, let calc = matching.first, TestUtility.calculator.matches(calc)

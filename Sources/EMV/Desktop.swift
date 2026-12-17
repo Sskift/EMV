@@ -320,6 +320,12 @@ enum Desktop {
   /// window and document pinned across the extra read. Never fall back to
   /// whichever window or tab happened to acquire focus in the meantime.
   static func numberedScene(_ context: Scene) -> Scene {
+    numberedScene(context, missing: nil)
+  }
+
+  private static func numberedScene(
+    _ context: Scene, missing: ((Scene.UnnamedButton) -> Void)?
+  ) -> Scene {
     let empty = context.windowOnly()
     let title = context.requiredTitle ?? context.scannedTitle
     guard let original = context.window, context.numberedSelection == nil,
@@ -328,11 +334,58 @@ enum Desktop {
     else { return empty }
     var pinned = empty
     pinned.requiredTitle = title
-    let scene = collect(pinned, budget: 145, matching: nil, numbered: true)
+    let scene = collect(pinned, budget: 145, matching: nil, numbered: true, missing: missing)
     guard let live = scene.window, CFEqual(live, original), scene.scannedTitle == title,
       numberScope(scene)
     else { return empty }
     return scene
+  }
+
+  /// The foreground app can change before the system hit test has caught
+  /// up. Only an explicit number request with one otherwise proven button
+  /// can retry that read. Do not rerun the scan or any action.
+  static func numbersAfterActivation(_ context: Scene) async -> Scene {
+    let start = Latency.now()
+    let deadline = start + 240
+    let original = NSWorkspace.shared.frontmostApplication
+    var missing: Scene.UnnamedButton?
+    let first = numberedScene(context) { missing = $0 }
+    guard first.targets.isEmpty, first.scanComplete, let binding = missing,
+      let original, original.processIdentifier == first.pid, Latency.now() + 16 < deadline
+    else { return first }
+    let node = binding.node
+    let rect = binding.frame
+    func current() -> Bool {
+      guard !Task.isCancelled, Latency.now() < deadline, !original.isTerminated,
+        AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+        let front = NSWorkspace.shared.frontmostApplication, original.isEqual(front),
+        (front.bundleIdentifier ?? "") == first.bundle
+      else { return false }
+      return true
+    }
+    func sameScope() -> Bool {
+      guard current(), (try? first.checked(forControl: node)) != nil, current(),
+        let parent = unnamedParent(node, rect: rect, in: first),
+        CFEqual(parent, binding.parent), current(),
+        let children = read(parent, "AXChildren") as? [AXUIElement], children.contains(node)
+      else { return false }
+      return current()
+    }
+    guard sameScope(), Latency.now() + 16 < deadline else { return first }
+    do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return first }
+    guard sameScope() else { return first }
+    let point = CGPoint(x: rect.midX, y: rect.midY)
+    guard let found = hit(at: point, deadline: deadline), current(),
+      let anchor = try? liveAnchor(node, hit: found, scene: first, unnamed: true),
+      sameScope(), (try? first.checked(forControl: anchor)) != nil, current()
+    else { return first }
+    var result = first
+    result.targets = [Target(1, "", "AXButton", rect)]
+    result.refs[1] = node
+    result.unnamedButtons[1] = binding
+    result.captured = Latency.now()
+    result.cost = result.captured - start
+    return result
   }
 
   private static func numberScope(_ scene: Scene) -> Bool {
@@ -417,6 +470,7 @@ enum Desktop {
   private static func collect(
     _ context: Scene, budget: Double, matching tokens: Set<String>?,
     numbered: Bool = false,
+    missing: ((Scene.UnnamedButton) -> Void)? = nil,
     failure: ((String) -> Void)? = nil
   )
     -> Scene
@@ -465,6 +519,8 @@ enum Desktop {
     var subroleOnly = true
     var retries = 0
     var unnamed = [(AXUIElement, CGRect)]()
+    var parents = [AXUIElement: AXUIElement]()
+    var duplicate = false
     var seen = Set<AXUIElement>()
     while i < queue.count && i < maxNodes && scene.targets.count < maxTargets
       && (i == 0 || Latency.now() - start < budget)
@@ -539,6 +595,11 @@ enum Desktop {
       if let children = a[8] as? [AXUIElement] {
         let room = maxQueue - queue.count
         if children.count > room && scene.scanIssue == nil { scene.scanIssue = .budget }
+        if missing != nil {
+          for child in children.prefix(room) {
+            if parents.updateValue(node, forKey: child) != nil { duplicate = true }
+          }
+        }
         queue.append(contentsOf: children.prefix(room))
       } else if !(a[8] is NSNull)
         && (CFGetTypeID(a[8]) != AXValueGetTypeID() || AXValueGetType(a[8] as! AXValue) != .axError)
@@ -562,6 +623,7 @@ enum Desktop {
         continue
       }
       if numbered, name.isEmpty, !hasErrors, role == "AXButton", a[7] as? Bool == true,
+        missing == nil || absent(a[1]) || a[1] as? String == "",
         let rect = bounds, unnamed.count < maxTargets
       {
         unnamed.append((node, rect))
@@ -597,8 +659,20 @@ enum Desktop {
           AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
           NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid
         else { break }
-        guard let hit = hit(at: CGPoint(x: rect.midX, y: rect.midY)),
-          (try? liveAnchor(node, hit: hit, scene: scene, unnamed: true)) != nil,
+        let point = CGPoint(x: rect.midX, y: rect.midY)
+        let probe = positionProbe(point)
+        guard probe.status == .success, let hit = probe.element else {
+          // A different hit, a malformed reply, revoked permission and
+          // structural failures are never candidates for another probe.
+          if let missing, !duplicate, scene.scanComplete, scene.targets.isEmpty, unnamed.count == 1,
+            probe.element == nil, probe.status == .noValue || probe.status == .cannotComplete,
+            let parent = parents[node]
+          {
+            missing(.init(node: node, parent: parent, frame: rect))
+          }
+          continue
+        }
+        guard (try? liveAnchor(node, hit: hit, scene: scene, unnamed: true)) != nil,
           let parent = unnamedParent(node, rect: rect, in: scene)
         else { continue }
         let id = scene.targets.count + 1
@@ -762,13 +836,22 @@ enum Desktop {
     }
     return Delivery("CGKey", at: first)
   }
-  private static func hit(at point: CGPoint) -> AXUIElement? {
-    guard point.x.isFinite, point.y.isFinite else { return nil }
+  private static func positionProbe(_ point: CGPoint, deadline: Double? = nil)
+    -> (status: AXError, element: AXUIElement?)
+  {
+    guard point.x.isFinite, point.y.isFinite else { return (.illegalArgument, nil) }
     let system = AXUIElementCreateSystemWide()
-    AXUIElementSetMessagingTimeout(system, 0.10)
+    let timeout = min(0.10, deadline.map { ($0 - Latency.now()) / 1_000 } ?? 0.10)
+    guard timeout > 0, deadline == nil || !Task.isCancelled else { return (.failure, nil) }
+    AXUIElementSetMessagingTimeout(system, Float(timeout))
     var found: AXUIElement?
-    return AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found)
-      == .success ? found : nil
+    let status = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found)
+    return (status, found)
+  }
+
+  private static func hit(at point: CGPoint, deadline: Double? = nil) -> AXUIElement? {
+    let probe = positionProbe(point, deadline: deadline)
+    return probe.status == .success ? probe.element : nil
   }
 
   // Numbers can refer to a snapshot several seconds old. A detached AX
