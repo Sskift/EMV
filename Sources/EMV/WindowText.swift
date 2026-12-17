@@ -42,10 +42,7 @@ enum WindowText {
 
   static func prepare(_ text: String, in scene: Scene) async throws -> Match {
     let label = try OCRWords.query(text)
-    let source = Source(
-      scene: Scene(
-        pid: scene.pid, app: scene.app, bundle: scene.bundle, window: scene.window,
-        requiredTitle: scene.requiredTitle, rect: scene.rect))
+    let source = Source(scene: scene.windowOnly())
     return try await offMain { try await locate(label, source: source, expected: nil) }
   }
 
@@ -148,10 +145,7 @@ enum WindowText {
     try recheck(scene, frame: frame, titleHash: titleHash)
     try unobstructed(rect, in: scene, windowID: window.windowID, ignoring: transparent)
     try Task.checkCancellation()
-    let pinned = Source(
-      scene: Scene(
-        pid: scene.pid, app: scene.app, bundle: scene.bundle,
-        window: scene.window, requiredTitle: scene.requiredTitle, rect: frame))
+    let pinned = Source(scene: scene.windowOnly(frame: frame))
     return Match(
       label: label, rect: rect, source: pinned, windowID: window.windowID, titleHash: titleHash)
   }
@@ -197,6 +191,7 @@ enum WindowText {
     guard AXUIElementGetPid(element, &actual) == .success, actual == pid,
       AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &raw) == .success,
       let values = raw as? [AnyObject], values.count == names.count,
+      !values.contains(where: Desktop.failed),
       let role = values[0] as? String, role != "AXSecureTextField",
       values[1] as? String != "AXSecureTextField", values[2] as? Bool != true,
       !values[3...].compactMap({ $0 as? String }).contains(where: OCRWords.sensitive)

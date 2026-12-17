@@ -31,7 +31,9 @@ private final class Simulation: WindowDriver {
   var events: [ID] = []
   var launches = 0
   var reads = 0
+  var duringRead: ((Simulation) -> Void)?
   var beforeSend: ((Simulation) -> Void)?
+  var betweenSends: ((Simulation) -> Void)?
   var afterSend: ((Simulation) throws -> Void)?
   var denyRead = false
   var transientReads = 0
@@ -46,6 +48,7 @@ private final class Simulation: WindowDriver {
 
   func snapshot(_ owner: WindowOwner) throws -> WindowSnapshot<ID> {
     reads += 1
+    duringRead?(self)
     if denyRead { throw Problem("模拟无权限") }
     if transientReads > 0 {
       transientReads -= 1
@@ -54,8 +57,17 @@ private final class Simulation: WindowDriver {
     return state
   }
 
-  func activate(_ owner: WindowOwner, markSent: () throws -> Void) async throws -> pid_t {
+  private func beginMutation(_ markSent: () throws -> Void) throws {
+    beforeSend?(self)
     try markSent()
+    if let betweenSends {
+      betweenSends(self)
+      try markSent()
+    }
+  }
+
+  func activate(_ owner: WindowOwner, markSent: () throws -> Void) async throws -> pid_t {
+    try beginMutation(markSent)
     launches += 1
     let destination = owner.pid ?? 73
     front = destination
@@ -70,8 +82,7 @@ private final class Simulation: WindowDriver {
     guard let index = state.items.firstIndex(where: { $0.id == item.id }) else {
       throw Problem("没有目标身份")
     }
-    beforeSend?(self)
-    try markSent()
+    try beginMutation(markSent)
     events.append(item.id)
     activeOwner = owner
     if !ineffective {
@@ -100,8 +111,10 @@ private final class Simulation: WindowDriver {
     try Plan.prepare(kind, app: app, title: title, frontPID: front, using: self)
   }
 
-  func execute(_ plan: Plan, confirmed: Bool = false) async throws -> WindowActions.Result {
-    try await plan.execute(confirmed: confirmed, using: self, verifyMS: 0)
+  func execute(_ plan: Plan, confirmed: Bool = false, sourcePID: pid_t? = nil) async throws
+    -> WindowActions.Result
+  {
+    try await plan.execute(confirmed: confirmed, using: self, sourcePID: sourcePID, verifyMS: 0)
   }
 }
 
@@ -120,6 +133,117 @@ private final class Suite {
     } catch is Problem {
       count += 1
     }
+  }
+
+  @MainActor func speechReadAhead() async throws {
+    let state = EarlyWindow<Simulation.Plan>()
+    let original = RequestRouter.classify("在 Chrome 的「Beta」窗口里，点击")
+    let corrected = RequestRouter.classify("在 Chrome 的「Beta」窗口里，点击刷新。")
+    let other = RequestRouter.classify("在 Chrome 的「Gamma」窗口里点击刷新")
+    let sim = Simulation()
+    var ready = 0
+    func read(_ key: SpokenWindow) throws -> Simulation.Plan {
+      defer { ready += 1 }
+      return try sim.prepare(.focus, app: key.app, title: key.title)
+    }
+    func waitFor(_ n: Int) async {
+      for _ in 0..<500 where ready < n { await Task.yield() }
+      check(ready == n, "read happened once")
+    }
+    for phrase in ["全选", "跳到文档末尾", "跳到文档开头"] {
+      let input = "在文本编辑的「EMV-verification-E9A4BCD2」窗口里，" + phrase
+      let intent = RequestRouter.classify(input)
+      check(SpokenWindow(intent)?.app == "文本编辑", "fixed named editor scope")
+      check(SpokenWindow(intent)?.title == "EMV-verification-E9A4BCD2", "fixed named editor title")
+    }
+    let named = SpokenWindow(original)
+    check(named?.app == "Chrome" && named?.title == "Beta", "recognize partial named document")
+    for phrase in [
+      "只看未读", "停止", "在 Chrome 里点击屏幕文字保存", "在访达里点击删除", "在访达里指向密码",
+      "切换到计算器", "在文本编辑里输入 Hello", "关闭 Chrome 的全部窗口", "在访达里点击下载，然后点击照片",
+      "为什么打不开计算器", "在 Chrome 里，先别点击刷新", "点击下一页",
+    ] {
+      let intent = RequestRouter.classify(phrase)
+      state.offer(intent, now: 15, read: read)
+      check(state.reads == 0, "ineligible partial \(phrase)")
+    }
+    state.offer(original, now: 30, read: read)
+    state.offer(corrected, now: 45, read: read)
+    await waitFor(1)
+    check(state.reads == 1 && sim.events.isEmpty && sim.launches == 0, "partial is read only")
+    guard let plan = state.take(corrected, now: 779.99) else {
+      fatalError("warm read lost")
+    }
+    check(state.take(corrected, now: 779.99) == nil, "single use")
+    let id = try plan.controlWindow(app: "Chrome", title: "Beta", front: sim.front)
+    check(id == 2 && plan.controlTitle == "Beta", "final pins the same document")
+    check(
+      (try? plan.controlWindow(app: "Other", title: "Beta", front: sim.front)) == nil,
+      "changed owner")
+    check(
+      (try? plan.controlWindow(app: "Chrome", title: "Gamma", front: sim.front)) == nil,
+      "changed title")
+    let readsBefore = sim.reads
+    var readsAtSend = 0
+    sim.beforeSend = { readsAtSend = $0.reads - readsBefore }
+    let action = try await sim.execute(plan)
+    check(action.success && sim.events == [2] && sim.launches == 0, "just one raise on the final")
+    check(readsAtSend == 1 && sim.reads - readsBefore == 2, "one fresh preflight and a receipt")
+    for (intent, at) in [(other, 51.0), (corrected, 801.0), (corrected, 49.0), (.stop, 51.0)] {
+      let n = ready
+      state.offer(original, now: 50, read: read)
+      await waitFor(n + 1)
+      check(state.take(intent, now: at) == nil, "mismatch, timeout, reversed clock or cancellation")
+    }
+    // A slow lookup returns after cancellation while another lookup is ready.
+    var resume: CheckedContinuation<Void, Never>?
+    state.offer(original, now: 120) { key in
+      await withCheckedContinuation { resume = $0 }
+      return try read(key)
+    }
+    for _ in 0..<500 where resume == nil { await Task.yield() }
+    check(resume != nil, "slow read started")
+    let oldCount = ready
+    state.offer(other, now: 125, read: read)
+    await waitFor(oldCount + 1)
+    resume?.resume()
+    await waitFor(oldCount + 2)
+    check(state.take(other, now: 130)?.targetWindow == 3, "ignore late completion")
+    state.offer(original, now: 500, read: read)
+    check(state.take(corrected, now: 500) == nil, "never wait for an unfinished partial")
+    for i in 0..<7 {
+      state.offer(i.isMultiple(of: 2) ? original : other, now: Double(i), read: read)
+    }
+    check(state.reads == 3, "at most three attempts per utterance")
+    state.reset()
+    check(state.reads == 0 && state.take(original, now: 7) == nil, "turn isolation")
+
+    for change: (Simulation) -> Void in [
+      { $0.running.append(Simulation.chrome) },
+      { $0.state.items[0] = Simulation.item(1, "Late rewrite") },
+      { $0.state.modal = true },
+      { $0.state.items[0].minimized = true },
+      { $0.denyRead = true },
+      { $0.running.removeAll() },
+    ] {
+      let moved = Simulation()
+      moved.state.items = [Simulation.item(1, "Demo")]
+      let early = try moved.prepare(.focus)
+      check(
+        try early.controlWindow(app: "Chrome", title: nil, front: moved.front) == 1, "unique target"
+      )
+      change(moved)
+      do { _ = try await moved.execute(early) } catch is Problem {}
+      check(moved.events.isEmpty && moved.launches == 0, "recheck before raising stale window")
+    }
+    let mini = Simulation()
+    mini.state.items = [Simulation.item(1, "Demo")]
+    mini.state.items[0].minimized = true
+    let invalid = try mini.prepare(.focus)
+    check(
+      (try? invalid.controlWindow(app: "Chrome", title: nil, front: mini.front)) == nil,
+      "no implicit restore")
+    check(sim.events == [2], "no extra activity from stale lookups")
   }
 
   func names() async throws {
@@ -430,6 +554,67 @@ private final class Suite {
     check(cancelled, "cancelled task cannot send")
   }
 
+  func sourceAuthority() async throws {
+    let queued = Simulation()
+    let stale = try queued.prepare(.focus, title: "Beta")
+    queued.front = 93
+    try await rejects("source changed before claim") {
+      _ = try await queued.execute(stale, sourcePID: 72)
+    }
+    check(queued.reads == 1 && queued.events.isEmpty, "reject before another AX snapshot")
+    queued.front = 72
+    try await rejects("returning to source cannot replay a consumed plan") {
+      _ = try await queued.execute(stale, sourcePID: 72)
+    }
+
+    let moved = Simulation()
+    let first = try moved.prepare(.focus, title: "Alpha")
+    moved.duringRead = { $0.front = 71 }
+    try await rejects("a user switch during snapshot cannot authorize follow-up input") {
+      _ = try await moved.execute(first, sourcePID: 72)
+    }
+    check(moved.events.isEmpty, "no raise or false already-focused receipt")
+
+    for kind in [WindowOperation.focus, .activate, .closeAll] {
+      for destination: pid_t? in [nil, 71, 93] {
+        let sim = Simulation()
+        let plan = try sim.prepare(kind, title: kind == .focus ? "Beta" : nil)
+        sim.beforeSend = { $0.front = destination }
+        try await rejects("lost source before first native call \(kind)") {
+          _ = try await sim.execute(plan, confirmed: kind == .closeAll, sourcePID: 72)
+        }
+        check(sim.events.isEmpty && sim.launches == 0, "no effect after foreground race")
+      }
+    }
+
+    for kind in [WindowOperation.focus, .activate, .next, .previous] {
+      for destination: pid_t? in [71, 72, 93, nil] {
+        let sim = Simulation()
+        let plan = try sim.prepare(kind, title: kind == .focus ? "Beta" : nil)
+        sim.betweenSends = { $0.front = destination }
+        let result = try await sim.execute(plan, sourcePID: 72)
+        let allowed = destination == 71 || destination == 72
+        check(result.success == allowed && result.sent != nil, "self-switch only \(kind)")
+        check(sim.events.count + sim.launches == (allowed ? 1 : 0), "stop before second call")
+      }
+    }
+    let batch = Simulation()
+    let plan = try batch.prepare(.closeAll)
+    batch.afterSend = { $0.front = 71 }
+    let partial = try await batch.execute(plan, confirmed: true, sourcePID: 72)
+    check(
+      !partial.success && partial.completed == 1 && batch.events == [1],
+      "background close is not authorized to change focus")
+
+    let launch = Simulation()
+    let opened = try await launch.execute(launch.prepare(.activate, app: "Tool"), sourcePID: 72)
+    check(
+      opened.success && launch.front == 73 && launch.launches == 1 && launch.reads == 0,
+      "a newly launched app has no previous PID and needs no AX read")
+    let list = try await launch.execute(launch.prepare(.list), sourcePID: 72)
+    check(list.success && list.sent == nil && launch.events.isEmpty, "read-only list")
+  }
+
   func spokenDocument() async throws {
     let sim = Simulation()
     sim.front = 71
@@ -499,7 +684,9 @@ private enum WindowActionsTests {
     try await suite.documentSelection()
     try await suite.dashboardSelection()
     try await suite.dispatchRaces()
+    try await suite.sourceAuthority()
     try await suite.spokenDocument()
+    try await suite.speechReadAhead()
     print("PASS \(suite.count) offline window action checks (simulated driver, no desktop access)")
     WindowRoleChecks.run()
     try await HiddenWindowChecks.run()

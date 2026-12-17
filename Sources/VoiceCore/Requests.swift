@@ -77,10 +77,17 @@ public enum RequestRouter {
   ]
   private static let titledScope = try! NSRegularExpression(
     pattern:
-      #"^(?:在|到|去|切到|切换到)(.{1,72}?[「“"《][^」”"》]{1,120}[」”"》](?:的)?(?:窗口|视窗))(?:里面|中|里|上|，然后|然后|，|,)\s*(.+)$"#
+      #"^(?:在|到|去|切到|切换到)(.{1,72}?[「“"《][^」”"》]{1,120}[」”"》](?:的)?(?:窗口|视窗))(?:(?:里面|中|里|上)\s*[，,]?|，然后|然后|，|,)\s*(.+)$"#
   )
+  // Some app names contain locatives (阿里云盘, 腾讯会议中心). Give an
+  // explicit control verb precedence over an early 里 or 中 inside the name.
+  private static let verbScope = try! NSRegularExpression(
+    pattern:
+      #"^(?:在|到|去|切到|切换到)([^，,。！？；;\n]{1,80}?)(?:里面|应用里|应用中|中|里|上)\s*[，,]?\s*((?:(?:请你|请|麻烦|帮我|给我)\s*){0,3}(?:点击|单击|指向|键入|输入|全选|复制|跳到|滚动|向上|向下|显示编号|移到|定位|click |type ).*)$"#,
+    options: [.caseInsensitive])
   private static let scope = try! NSRegularExpression(
-    pattern: #"^(?:在|到|去|切到|切换到)(.{1,80}?)(?:里面|应用里|应用中|中|里|上|，然后|, then |然后|，|,)\s*(.+)$"#,
+    pattern:
+      #"^(?:在|到|去|切到|切换到)(.{1,80}?)(?:(?:里面|应用里|应用中|中|里|上)\s*[，,]?|，然后|, then |然后|，|,)\s*(.+)$"#,
     options: [.caseInsensitive])
   private static let quote = try! NSRegularExpression(
     pattern: #"^(.{0,72}?)(?:的)?(?:名为|标题为|叫做|叫)?[「“"《]([^「」“”"《》]{1,120})[」”"》](?:的)?$"#)
@@ -189,16 +196,19 @@ public enum RequestRouter {
       if front.contains(app) { return .window(.list, app: nil) }
       if validName(app) { return .window(.list, app: app) }
     }
-    if let (name, command) = parts(titledScope, bare) ?? parts(scope, bare),
+    if let (name, command) = parts(titledScope, bare) ?? parts(verbScope, bare)
+      ?? parts(scope, bare),
       !["页面", "当前页面", "网页", "这里"].contains(trim(name))
     {
       var app = trim(name)
       var title: String?
-      if suffix(&app, ["窗口", "视窗"]), let (owner, target) = parts(quote, app) {
-        app = trim(owner)
+      if suffix(&app, ["窗口", "视窗"]) {
+        if let (owner, target) = parts(quote, app) {
+          app = trim(owner)
+          guard !target.isEmpty, !ScreenText.isPrivate(target) else { return clarify }
+          title = target
+        }
         _ = suffix(&app, ["的"])
-        guard !target.isEmpty, !ScreenText.isPrivate(target) else { return clarify }
-        title = target
       }
       if validName(app) || front.contains(app.lowercased()) {
         let owner = front.contains(app.lowercased()) ? nil : app

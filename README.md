@@ -2,7 +2,7 @@
 
 EMV 是一款常驻程序坞和菜单栏的 macOS 语音助手。可以直接说「打开计算器」「列出访达的窗口」或「在文本编辑里全选」。问「怎样在 Mac 上截取部分屏幕」时，屏幕浮窗会逐段给出回答。操作时，浮窗会说明要做的事、是否需要确认以及结果。你可以随时停止。
 
-[0.6.2 实测及限制](docs/desktop-06.md) · [MiniWoB++ 基准](docs/miniwob.md) · [授权与升级](docs/permissions.md) · [Skydive 技术调研](docs/skydive.md) · [语音切片与模型对照](docs/models.md) · [逐项记录](docs/data)
+[0.6.3 桌面控制与实测](docs/desktop-06.md) · [桌面感知与 MCP](docs/perception.md) · [真实截图定位](docs/grounding.md) · [MiniWoB++ 基准](docs/miniwob.md) · [授权与升级](docs/permissions.md) · [Skydive 技术调研](docs/skydive.md) · [语音切片与模型对照](docs/models.md) · [逐项记录](docs/data)
 
 <img src="docs/ui/061/main-answer.png" alt="EMV 主界面与回答示例" width="610">
 
@@ -60,6 +60,7 @@ EMV 是一款常驻程序坞和菜单栏的 macOS 语音助手。可以直接说
 - 规则处理滚动、浏览器快捷键、明确点名和直接听写。没有第三个远端意图模型。看[本地命令表](Sources/VoiceCore/Route.swift)。
 - [DeepSeek](https://help.aliyun.com/zh/model-studio/deepseek-api) 只接收必要的文字和最多 100 个筛选后的控件标签，短指令使用编号选择，多步任务使用受约束的动作语法。百炼连接可在说话期间预热。默认关闭模型思考，流式解析完整首条指令，半个编号不可执行。
 - 启用「边听边规划」后，按当前窗口和中文部分转写准备候选。每句最多提前请求两次，最多保留一个进行中的候选。定稿或控件不符即丢弃并重算。模型预请求可能增加费用。日常桌面标签外发默认关闭。
+- 点名其他应用时，可以在说话期间先核对运行实例和窗口列表。应用切换和目标按键或点击分开计时。窗口信息只在本机短暂使用，执行前会再核实窗口和焦点。
 - 正式动作与薄荷色指针并行。先检查前台进程、窗口、控件和确认策略。可访问按钮优先使用 AXPress，明确的第二步浏览可以重扫后直接定位。通用模型任务最多 5 步。
 
 ## 读取凭据
@@ -94,6 +95,7 @@ make install-check
 |---|---|
 | `make test-desktop-results` | 核对[安装版语音及推理记录](docs/desktop-06.md)，按相同音频分组计算派发延迟。纯离线 |
 | `make test-windows desktop-guard-test test-window-text test-replies` | 测试窗口选择、关闭、焦点变化、本地识字和回答浮窗。使用离屏原生窗口和合成数据 |
+| `make test-perception` | 复核本机 Vision、MCP 通信和变化窗口中的按钮定位记录。实验独立于安装版，无需桌面权限 |
 | `make test-miniwob` | 离线复核英文网页、中文口令及界面变化的原始成绩 |
 | `make test` | 离线断言、环回 SSE、1000 次应用内控件调用。无需 XCTest |
 | `motion_dir="$(mktemp -d)" && swiftc -parse-as-library Sources/EMV/PointerMotion.swift Tests/PointerMotion/PointerMotionTests.swift -o "$motion_dir/motion" && "$motion_dir/motion"` | 纯 Foundation 的完全离线指针运动测试，编译产物写入临时目录。无需授权，不开麦、不取 Key、不访问网络、不派发动作 |

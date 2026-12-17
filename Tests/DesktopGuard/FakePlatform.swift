@@ -1,4 +1,5 @@
 // swift-format-ignore-file: AlwaysUseLowerCamelCase
+
 // The stubs intentionally match macOS C symbol names.
 import Foundation
 
@@ -8,6 +9,7 @@ final class AXUIElement: NSObject {
   let name: String
   var attributes: [String: AnyObject] = [:]
   var actions = ["AXPress"]
+  var batchFailure = false
 
   init(_ name: String, role: String) {
     self.name = name
@@ -25,8 +27,8 @@ final class AXUIElement: NSObject {
   }
 }
 
-enum AXError { case success, attributeUnsupported, notImplemented, cannotComplete }
-enum AXValueType { case cgPoint, cgSize }
+enum AXError { case success, attributeUnsupported, notImplemented, cannotComplete, noValue }
+enum AXValueType { case cgPoint, cgSize, axError }
 typealias AXValue = NSValue
 
 final class Fixture {
@@ -40,6 +42,9 @@ final class Fixture {
   let fieldB = AXUIElement("Editor B", role: "AXTextArea")
   let button = AXUIElement("Next", role: "AXButton")
   let sheet = AXUIElement("Save", role: "AXSheet")
+  // An AXValue carrying a per-field error, rather than a transport failure.
+  let errorField = NSValue(point: CGPoint(x: -1234, y: -99))
+  var fieldError = AXError.cannotComplete
   var hit: AXUIElement?
   var front = true
   var trusted = true
@@ -101,8 +106,23 @@ func AXUIElementCreateApplication(_ pid: pid_t) -> AXUIElement {
 }
 func AXUIElementCreateSystemWide() -> AXUIElement { Fixture.current.root }
 func AXUIElementSetMessagingTimeout(_ node: AXUIElement, _ timeout: Float) {}
-func AXUIElementGetTypeID() -> CFTypeID { CFGetTypeID(Fixture.current.root) }
-func AXValueGetTypeID() -> CFTypeID { CFGetTypeID(NSValue(point: .zero)) }
+// The real frameworks expose distinct CF types. Plain NSObject and NSValue
+// in a Foundation-only fixture can otherwise report the same CFTypeID.
+func CFGetTypeID(_ value: AnyObject) -> CFTypeID {
+  if value is AXUIElement { return AXUIElementGetTypeID() }
+  if value is AXValue, !(value is NSNumber) { return AXValueGetTypeID() }
+  return 0
+}
+func AXUIElementGetTypeID() -> CFTypeID { 1 }
+func AXValueGetTypeID() -> CFTypeID { 2 }
+func AXValueGetType(_ v: AXValue) -> AXValueType {
+  v === Fixture.current.errorField ? .axError : .cgPoint
+}
+func AXValueGetValue(_ v: AXValue, _ type: AXValueType, _ error: inout AXError) -> Bool {
+  guard type == .axError, v === Fixture.current.errorField else { return false }
+  error = Fixture.current.fieldError
+  return true
+}
 func AXValueGetValue(_ v: AXValue, _ type: AXValueType, _ point: inout CGPoint) -> Bool {
   point = v.pointValue
   return true
@@ -120,6 +140,7 @@ func AXUIElementCopyAttributeValue(
 func AXUIElementCopyMultipleAttributeValues(
   _ node: AXUIElement, _ keys: CFArray, _ options: [Int], _ output: inout CFArray?
 ) -> AXError {
+  guard !node.batchFailure else { return .cannotComplete }
   output = (keys as! [String]).map { node[$0] ?? NSNull() } as CFArray
   return .success
 }

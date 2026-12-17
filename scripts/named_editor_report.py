@@ -1,0 +1,63 @@
+"""Verify the fixed Calculator → temporary TextEdit diagnostic without driving a desktop."""
+import argparse
+import json
+import math
+from pathlib import Path
+import statistics
+
+from desktop_report import GOALS, N, check
+
+KEYS = ("select", "docend", "docstart") * 2
+TIMES = ("final_to_switch_ms", "final_to_key_ms", "final_to_range_ms")
+FIELDS = set(TIMES) | set(("index prepare reused lead_ms verified document_length "
+                           "before_location before_length after_location after_length").split())
+
+
+def verify(records):
+    check(len(records) == 6, "requires six completed trials")
+    prior = None
+    for i, (r, goal) in enumerate(zip(records, KEYS)):
+        ref = ("named", i)
+        check(set(r) == FIELDS and type(r["index"]) is int and r["index"] == i, ref)
+        check(r["verified"] is True and r["prepare"] is bool(i % 2), ref)
+        check(type(r["reused"]) is bool and (r["prepare"] or not r["reused"]), ref)
+        check(type(r["document_length"]) is int and r["document_length"] == N, ref)
+        for k in (*TIMES, "lead_ms"):
+            check(type(r[k]) in (int, float) and math.isfinite(r[k]) and r[k] >= 0, ref)
+        check(0 < r[TIMES[0]] <= r[TIMES[1]] <= r[TIMES[2]], ref)
+        for k in ("before_location", "before_length", "after_location", "after_length"):
+            check(type(r[k]) is int and 0 <= r[k] <= N, ref)
+        start = (r["before_location"], r["before_length"])
+        end = (r["after_location"], r["after_length"])
+        check(sum(start) <= N and (prior is None or prior == start), ref)
+        check(end != start and end == GOALS[goal], ref)
+        prior = end
+    return records
+
+
+def load(path):
+    return verify([json.loads(s) for s in path.read_bytes().splitlines()])
+
+
+def report(runs):
+    # Group by assignment. A missed read in the prefetch group stays there.
+    all_rows = [row for run in runs for row in verify(run)]
+    for prepare in (False, True):
+        group = [r for r in all_rows if r["prepare"] == prepare]
+        print("attempted prefetch" if prepare else "no prefetch", "verified", len(group),
+              "used", sum(r["reused"] for r in group))
+        for k in ("lead_ms", *TIMES):
+            print(" ", k, "median", round(statistics.median(r[k] for r in group), 3))
+    for k in TIMES:
+        # Within a run, the same goal is repeated three turns later with the other setting.
+        diffs = [(a[k] - b[k]) * (-1 if a["prepare"] else 1)
+                 for run in runs for a, b in zip(run[:3], run[3:])]
+        print("paired median saved", k, round(statistics.median(diffs), 3),
+              "faster", sum(d > 0 for d in diffs), "of", len(diffs))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runs", type=Path, nargs="+")
+    args = parser.parse_args()
+    report([load(p) for p in args.runs])

@@ -10,6 +10,13 @@ struct Scene {
   var window: AXUIElement?
   // For named documents, a tab switch can change content without changing the AXWindow.
   var requiredTitle: String?
+  // Process-local only. These values must never be included in a model request.
+  var scannedTitle: String? = nil
+  var scanComplete = false
+  var numberedSelection: Int? = nil
+  var blockingSheet = false
+  var directChildren: [AXUIElement]? = nil
+  var uncheckedChildren: Set<AXUIElement> = []
   var targets: [Target] = []
   var refs: [Int: AXUIElement] = [:]
   var checkedStates: [Int: Bool] = [:]
@@ -28,18 +35,25 @@ struct Scene {
       pid: app.processIdentifier, app: app.localizedName ?? "App",
       bundle: app.bundleIdentifier ?? "")
   }
-  func checked() throws {
+  /// Drop control labels and handles but keep every constraint on the
+  /// window. In particular a sheet may have been present before OCR began.
+  func windowOnly(frame: CGRect? = nil) -> Scene {
+    var scope = self
+    scope.targets = []
+    scope.refs = [:]
+    scope.checkedStates = [:]
+    scope.numberedSelection = nil
+    scope.scanComplete = false
+    if let frame { scope.rect = frame }
+    return scope
+  }
+  func checked(forControl control: AXUIElement? = nil) throws {
     try Task.checkCancellation()
     guard pid == NSWorkspace.shared.frontmostApplication?.processIdentifier,
       pid != ProcessInfo.processInfo.processIdentifier
     else { throw Problem("前台应用已变化，操作取消") }
     guard AXIsProcessTrusted() else { throw Problem("请先授予 EMV 辅助功能权限") }
-    guard let window, let current = Desktop.window(of: pid), CFEqual(current, window) else {
-      throw Problem("缺少窗口或目标已变化，操作取消")
-    }
-    if let requiredTitle, Desktop.title(of: current) != requiredTitle {
-      throw Problem("文档或标签已经变化，操作取消。")
-    }
+    try Desktop.verifyWindow(self, forControl: control)
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
       throw Problem("前台应用已变化，操作取消")
     }
@@ -87,6 +101,22 @@ enum Desktop {
     var v: CFTypeRef?
     return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
   }
+  private static func attributes(_ node: AXUIElement, _ keys: [String]) -> [AnyObject]? {
+    var raw: CFArray?
+    guard AXUIElementCopyMultipleAttributeValues(node, keys as CFArray, [], &raw) == .success,
+      let values = raw as? [AnyObject], values.count == keys.count
+    else { return nil }
+    return values
+  }
+  // Multiple-attribute reads can succeed while individual fields time out.
+  // Unsupported and genuinely absent optional fields are normal on macOS.
+  static func failed(_ value: AnyObject) -> Bool {
+    guard CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError
+    else { return false }
+    var error = AXError.success
+    guard AXValueGetValue(value as! AXValue, .axError, &error) else { return true }
+    return error != .attributeUnsupported && error != .noValue && error != .notImplemented
+  }
   private static func element(_ e: AXUIElement, _ attr: String) -> AXUIElement? {
     element(read(e, attr))
   }
@@ -96,6 +126,98 @@ enum Desktop {
   }
   private static func isCloseButton(_ role: String, _ subrole: String?) -> Bool {
     role == "AXCloseButton" || subrole == "AXCloseButton"
+  }
+  private static func blocking(_ role: String, _ subrole: String?) -> Bool {
+    role == "AXSheet" || role == "AXDialog" || role == "AXSystemDialog"
+      || subrole == "AXDialog" || subrole == "AXSystemDialog" || subrole == "AXSheet"
+  }
+  private static func belongs(_ parent: AnyObject, _ top: AnyObject, to expected: AXUIElement)
+    -> Bool
+  {
+    guard !failed(parent), !failed(top) else { return false }
+    let window = element(parent)
+    let level = element(top)
+    guard let owner = level ?? window, CFEqual(owner, expected) else { return false }
+    return window.map { CFEqual($0, expected) } ?? true
+  }
+  // AXSheets is optional. An attached save sheet can already be present
+  // on the first read. Check only direct children, never their titles,
+  // values or descendants. Stop on a timeout instead of assuming absence.
+  private static func noSheet(_ children: [AXUIElement], limit: Int = 2048) -> Bool {
+    let start = Latency.now()
+    guard children.count <= limit else { return false }
+    for child in children {
+      guard !Task.isCancelled, Latency.now() - start < 75 else { return false }
+      AXUIElementSetMessagingTimeout(child, 0.045)
+      guard let state = attributes(child, ["AXRole", "AXSubrole", "AXModal"]),
+        !state.contains(where: failed), let role = state[0] as? String,
+        !blocking(role, state[1] as? String), state[2] as? Bool != true
+      else { return false }
+    }
+    return true
+  }
+  // A sheet may keep AXFocusedWindow pointing at the parent. AXMainWindow is
+  // weaker still and must be corroborated by the actual focused element.
+  fileprivate static func verifyWindow(_ scene: Scene, forControl control: AXUIElement?) throws {
+    guard let expected = scene.window, !scene.blockingSheet else {
+      throw Problem("缺少目标窗口或出现了对话框，请处理后重试。")
+    }
+    let root = AXUIElementCreateApplication(scene.pid)
+    AXUIElementSetMessagingTimeout(root, 0.075)
+    guard let a = attributes(root, ["AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement"]),
+      !failed(a[0]), !failed(a[2]), let current = element(a[0]) ?? element(a[1]),
+      CFEqual(current, expected)
+    else { throw Problem("无法确认当前焦点窗口，操作取消。") }
+    AXUIElementSetMessagingTimeout(current, 0.075)
+    var keys = ["AXRole", "AXSubrole", "AXModal", "AXMinimized", "AXSheets", "AXTitle"]
+    if scene.directChildren != nil { keys.append("AXChildren") }
+    guard let w = attributes(current, keys), !w.prefix(6).contains(where: failed),
+      w[0] as? String == "AXWindow", !blocking("AXWindow", w[1] as? String),
+      w[2] as? Bool != true, w[3] as? Bool != true, (w[4] as? NSArray)?.count ?? 0 == 0
+    else { throw Problem("目标窗口已最小化、出现了对话框或无法核实，请检查后重试。") }
+    // Two tabs can reuse the same window and all of its toolbar controls.
+    if (scene.requiredTitle != nil || scene.directChildren != nil || scene.scannedTitle != nil)
+      && w[5] as? String != (scene.requiredTitle ?? scene.scannedTitle)
+    {
+      throw Problem("文档或标签已经变化，操作取消。")
+    }
+    // AppKit may attach a sheet directly below its parent without exposing
+    // AXSheets. Recheck additions and direct children a partial scan missed.
+    if let previous = scene.directChildren {
+      guard !failed(w[6]) else { throw Problem("无法核实窗口内的对话框，已停止。") }
+      let live = w[6] as? [AXUIElement] ?? []
+      if !scene.uncheckedChildren.isEmpty,
+        !noSheet(live.filter { scene.uncheckedChildren.contains($0) })
+      {
+        throw Problem("无法核实窗口内的对话框，请先检查窗口或重新显示编号。")
+      }
+      if live != previous {
+        // Even a previously complete tree can gain a second matching control
+        // during model inference, confirmation or AX action discovery.
+        if let control {
+          guard scene.numberedSelection != nil else {
+            throw Problem("窗口控件列表已变化，请重新指定目标或显示编号。")
+          }
+          if previous.contains(control), !live.contains(control) {
+            throw Problem("原编号对应的控件已消失，请重新显示编号。")
+          }
+        }
+        let known = Set(previous)
+        guard noSheet(live.filter { !known.contains($0) }, limit: 8)
+        else { throw Problem("窗口内容已变化或出现了对话框，请检查后重试。") }
+      }
+    }
+    guard let active = element(a[2]) else {
+      guard element(a[0]) != nil else { throw Problem("请先聚焦目标窗口，再试一次。") }
+      return
+    }
+    if CFEqual(active, expected) { return }
+    AXUIElementSetMessagingTimeout(active, 0.075)
+    let fields = ["AXRole", "AXSubrole", "AXModal", "AXWindow", "AXTopLevelUIElement"]
+    guard let f = attributes(active, fields), !f.prefix(3).contains(where: failed),
+      let role = f[0] as? String, role != "AXWindow", !blocking(role, f[1] as? String),
+      f[2] as? Bool != true, belongs(f[3], f[4], to: expected)
+    else { throw Problem("焦点已变化或出现了对话框，请先聚焦目标窗口。") }
   }
   static func title(of window: AXUIElement) -> String? {
     read(window, "AXTitle") as? String
@@ -125,39 +247,102 @@ enum Desktop {
 
   static let fields = [
     "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXHelp", "AXPosition", "AXSize",
-    "AXEnabled", "AXChildren", "AXPlaceholderValue", "AXProtectedContent",
+    "AXEnabled", "AXChildren", "AXPlaceholderValue", "AXProtectedContent", "AXModal",
   ]
   static func scan(_ context: Scene, budget: Double = 145) -> Scene {
+    collect(context, budget: budget, matching: nil)
+  }
+  // Normal discovery has a small latency and payload budget. For a name-based
+  // click on a partial tree, do a bounded second pass retaining only matches.
+  private static func collect(_ context: Scene, budget: Double, matching tokens: Set<String>?)
+    -> Scene
+  {
     var scene = context
     scene.refs = [:]
     scene.checkedStates = [:]
     scene.targets = []
+    scene.numberedSelection = nil
+    scene.scannedTitle = nil
+    scene.scanComplete = false
+    scene.blockingSheet = false
+    scene.directChildren = nil
+    scene.uncheckedChildren = []
     scene.window = nil
     scene.rect = .zero
     let start = Latency.now()
-    guard AXIsProcessTrusted(), let w = window(of: scene.pid) else { return scene }
-    if let expected = scene.requiredTitle, title(of: w) != expected { return scene }
+    guard !Task.isCancelled, AXIsProcessTrusted(), let w = window(of: scene.pid),
+      context.window.map({ CFEqual($0, w) }) ?? true
+    else { return scene }
+    if budget <= 0 {
+      AXUIElementSetMessagingTimeout(w, 0.075)
+      guard let a = attributes(w, ["AXPosition", "AXSize", "AXChildren", "AXTitle", "AXSheets"]),
+        !a[2...].contains(where: failed), scene.requiredTitle.map({ $0 == a[3] as? String }) ?? true
+      else { return scene }
+      scene.window = w
+      scene.scannedTitle = a[3] as? String
+      scene.rect = frame(a[0], a[1]) ?? .zero
+      let children = a[2] as? [AXUIElement] ?? []
+      scene.directChildren = children
+      scene.blockingSheet = (a[4] as? NSArray)?.count ?? 0 != 0 || !noSheet(children)
+      scene.captured = Latency.now()
+      scene.cost = scene.captured - start
+      return scene
+    }
     scene.window = w
-    scene.rect = frameOf(w) ?? .zero
+    let maxNodes = tokens == nil ? 750 : 1800
+    let maxQueue = tokens == nil ? 950 : maxNodes
+    let maxTargets = tokens == nil ? 160 : 2
+    var complete = true
     var queue = [w]
     var i = 0
     var seen = Set<AXUIElement>()
-    while i < queue.count && i < 750 && scene.targets.count < 160 && Latency.now() - start < budget
+    while i < queue.count && i < maxNodes && scene.targets.count < maxTargets
+      && (i == 0 || Latency.now() - start < budget)
       && !Task.isCancelled
     {
       let node = queue[i]
       i += 1
       guard seen.insert(node).inserted else { continue }
-      var raw: CFArray?
       AXUIElementSetMessagingTimeout(node, 0.045)
-      guard AXUIElementCopyMultipleAttributeValues(node, fields as CFArray, [], &raw) == .success,
-        let a = raw as? [AnyObject], a.count == fields.count,
-        let role = a[0] as? String, role != "AXSecureTextField",
+      guard let a = attributes(node, fields), let role = a[0] as? String else {
+        complete = false
+        if i == 1 { scene.window = nil }
+        continue
+      }
+      if i == 1 {
+        guard !failed(a[2]) else {
+          scene.window = nil
+          return scene
+        }
+        scene.scannedTitle = a[2] as? String
+        scene.rect = frame(a[5], a[6]) ?? .zero
+        scene.directChildren = a[8] as? [AXUIElement] ?? []
+        scene.uncheckedChildren = Set(scene.directChildren ?? [])
+        if let expected = scene.requiredTitle, expected != scene.scannedTitle {
+          scene.window = nil
+          return scene
+        }
+      }
+      if !scene.uncheckedChildren.isEmpty && !failed(a[1]) && !failed(a[11]) {
+        scene.uncheckedChildren.remove(node)
+      }
+      if blocking(role, a[1] as? String) || a[11] as? Bool == true {
+        scene.blockingSheet = true
+        scene.targets.removeAll()
+        scene.refs.removeAll()
+        scene.checkedStates.removeAll()
+        complete = false
+        break
+      }
+      if a.contains(where: failed) { complete = false }
+      guard role != "AXSecureTextField",
         a[1] as? String != "AXSecureTextField", a[10] as? Bool != true,
         !isCloseButton(role, a[1] as? String)
       else { continue }
-      if queue.count < 950, let children = a[8] as? [AXUIElement] {
-        queue.append(contentsOf: children.prefix(950 - queue.count))
+      if let children = a[8] as? [AXUIElement] {
+        let room = maxQueue - queue.count
+        if children.count > room { complete = false }
+        queue.append(contentsOf: children.prefix(room))
       }
       guard roles.contains(role), (a[7] as? Bool) != false,
         let rect = frame(a[5], a[6]), scene.rect.contains(CGPoint(x: rect.midX, y: rect.midY))
@@ -166,16 +351,39 @@ enum Desktop {
         let name = [2, 3, 9, 4].compactMap({ a[$0] as? String }).map({
           $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }).first(where: { !$0.isEmpty }),
-        !privateName(name)
+        !privateName(name), tokens?.contains(Router.token(name)) ?? true
       else { continue }
       let id = scene.targets.count + 1
       scene.targets.append(Target(id, name, role, rect))
       scene.refs[id] = node
-      if let value = checkedState(node, role: role) { scene.checkedStates[id] = value }
+      if tokens == nil, let value = checkedState(node, role: role) {
+        scene.checkedStates[id] = value
+      }
     }
+    scene.scanComplete = complete && i == queue.count && !Task.isCancelled
     scene.captured = Latency.now()
     scene.cost = scene.captured - start
     return scene
+  }
+
+  private static func verifySelection(_ node: AXUIElement, target: Target, scene: Scene) throws {
+    if let number = scene.numberedSelection {
+      guard number == target.id, let original = scene.refs[number], CFEqual(original, node) else {
+        throw Problem("编号与目标不一致，请重新显示编号。")
+      }
+      return
+    }
+    guard !scene.scanComplete else { return }
+    try scene.checked()
+    let tokens = LocalizedButton.verificationTokens(for: target, bundle: scene.bundle)
+    let fresh = collect(scene, budget: 240, matching: tokens)
+    try Task.checkCancellation()
+    guard !fresh.blockingSheet else { throw Problem("出现了对话框，请先处理后再试。") }
+    guard fresh.targets.count <= 1 else { throw Problem("存在同名控件或多个对应按钮，请显示编号后指定目标。") }
+    guard fresh.scanComplete else { throw Problem("控件列表不完整，请显示编号后指定目标。") }
+    guard let expected = scene.window, let current = fresh.window, CFEqual(current, expected),
+      scene.scannedTitle == fresh.scannedTitle, let match = fresh.refs[1], CFEqual(match, node)
+    else { throw Problem("目标窗口或控件已变化，请重新指定。") }
   }
 
   // Read binary selection state only. Never request text-field values.
@@ -193,6 +401,7 @@ enum Desktop {
     return sent
   }
   private static func key(_ k: Shortcut, _ scene: Scene) throws -> Delivery {
+    guard !IsSecureEventInputEnabled() else { throw Problem("安全输入期间不能发送快捷键。") }
     guard !k.browserOnly || scene.browser else { throw Problem("这个快捷键仅在浏览器中启用") }
     let pair: (Int, CGEventFlags)
     switch k {
@@ -226,17 +435,15 @@ enum Desktop {
     try Task.checkCancellation()
     let check = [
       "AXPosition", "AXSize", "AXRole", "AXSubrole", "AXEnabled", "AXTitle", "AXDescription",
-      "AXPlaceholderValue", "AXHelp", "AXWindow", "AXProtectedContent",
+      "AXPlaceholderValue", "AXHelp", "AXWindow", "AXProtectedContent", "AXTopLevelUIElement",
     ]
-    var raw: CFArray?
-    guard AXUIElementCopyMultipleAttributeValues(node, check as CFArray, [], &raw) == .success,
-      let a = raw as? [AnyObject], a.count == check.count, let role = a[2] as? String
+    guard let a = attributes(node, check), !a.contains(where: failed), let role = a[2] as? String
     else { throw Problem("无法核对控件状态，操作取消") }
     guard !isCloseButton(role, a[3] as? String) else {
       throw Problem("请使用「关闭窗口」指令，核对窗口后再确认。")
     }
-    if let owner = element(a[9]), let expected = scene.window, !CFEqual(owner, expected) {
-      throw Problem("控件已移到其他窗口，操作取消")
+    guard let expected = scene.window, belongs(a[9], a[11], to: expected) else {
+      throw Problem("控件不属于目标窗口或出现了对话框，操作取消。")
     }
     guard let f = frame(a[0], a[1]), abs(f.midX - target.center.x) < 3,
       abs(f.midY - target.center.y) < 3,
@@ -251,11 +458,12 @@ enum Desktop {
     {
       throw Problem("选项状态已发生变化，已停止。")
     }
-    try scene.checked()
+    try scene.checked(forControl: node)
   }
 
   static func press(_ node: AXUIElement, target: Target, scene: Scene) throws -> Delivery {
     try Task.checkCancellation()
+    try verifySelection(node, target: target, scene: scene)
     AXUIElementSetMessagingTimeout(node, 0.10)
     if editable.contains(target.role) {
       try verifyControl(node, target: target, scene: scene)
@@ -306,16 +514,11 @@ enum Desktop {
     let names = [
       "AXRole", "AXSubrole", "AXEnabled", "AXProtectedContent", "AXWindow", "AXTopLevelUIElement",
     ]
-    var raw: CFArray?
-    guard AXUIElementCopyMultipleAttributeValues(focused, names as CFArray, [], &raw) == .success,
-      let a = raw as? [AnyObject], a.count == names.count,
+    guard let a = attributes(focused, names), !a.contains(where: failed),
       let role = a[0] as? String, editable.contains(role),
       a[1] as? String != "AXSecureTextField", a[2] as? Bool != false, a[3] as? Bool != true
     else { throw Problem("请先聚焦可编辑的普通输入框，安全输入框禁止写入") }
-    let parent = element(a[4])
-    let top = element(a[5])
-    guard let expected = scene.window, let owner = top ?? parent, CFEqual(owner, expected),
-      parent.map({ CFEqual($0, expected) }) ?? true
+    guard let expected = scene.window, belongs(a[4], a[5], to: expected)
     else { throw Problem("输入框不属于目标窗口或出现了对话框，已停止输入。") }
     try scene.checked()
     guard let now = element(root, "AXFocusedUIElement"), CFEqual(now, focused),

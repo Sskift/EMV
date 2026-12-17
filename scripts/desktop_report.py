@@ -188,6 +188,70 @@ def voice():
     report_editor(groups)
 
 
+RANGE_COMMANDS = {"select": "全选", "docend": "跳到文档末尾", "docstart": "跳到文档开头"}
+RANGE_FIXTURES = EDITOR_FIXTURES.with_name("ranges.csv")
+N = len("\n".join(f"EMV keyboard verification / row {i}" for i in range(1, 97)))
+GOALS = {"select": (0, N), "docend": (N, 0), "docstart": (0, 0)}
+
+
+def range_trials(rows):
+    """Grade a new TextEdit file against the requested selection, never the transcript."""
+    originals = read(RANGE_FIXTURES)
+    check(len(matrix(originals, RANGE_COMMANDS)) == 9, "range fixture identities")
+    check(len(rows) == len(originals), "range row count")
+    result, prior = [], None
+    for i, (r, original) in enumerate(zip(rows, originals)):
+        ref = ("ranges", i)
+        check(r["index"] == str(i) and r["build"] == "0.6.3", ref)
+        check(all(r[k] == v for k, v in original.items()), ref)
+        check(RANGE_COMMANDS[r["role"]] == r["input"] and int(r["document_length"]) == N, ref)
+
+        def selection(prefix):
+            loc, length = r[prefix + "_location"], r[prefix + "_length"]
+            if loc == length == "":
+                return None
+            check(loc.isdecimal() and length.isdecimal() and int(loc) + int(length) <= N, ref)
+            return int(loc), int(length)
+
+        before, after = selection("before"), selection("after")
+        check(before is not None and (prior is None or before == prior), ref)
+        status = r["status"]
+        check(status in {"verified", "unchanged", "not-sent", "not-observed", "rejected", "no-final"}, ref)
+        ms = {k: float(v) for k, v in r.items() if k.endswith("_ms") and v}
+        check(all(math.isfinite(v) and v >= 0 for v in ms.values()), ref)
+        check(0 < ms["voiced_ms"] <= ms["duration_ms"] <= 10000, ref)
+        if status != "no-final":
+            check(ms.get("asr_ms", 0) > 0 and r["transcript"] and r["route"], ref)
+        sent = all(k in ms for k in DISPATCH)
+        check(sent or not any(k in ms for k in DISPATCH), ref)
+        if sent:
+            check(abs(ms["asr_ms"] + ms["final_to_send_ms"] - ms["voiced_to_send_ms"]) < .002, ref)
+            check(abs(ms["voiced_ms"] + ms["voiced_to_send_ms"] - ms["start_to_send_ms"]) < .002, ref)
+        if "voiced_to_observed_ms" in ms:
+            check(sent and ms["voiced_to_observed_ms"] >= ms["voiced_to_send_ms"], ref)
+        outcome = status
+        if status in {"rejected", "no-final"}:
+            check(not sent and after is None, ref)
+            prior = before
+        else:
+            prior = after
+            check(after is not None, ref)
+            if status in {"verified", "unchanged"}:
+                check(sent and "voiced_to_observed_ms" in ms and after in GOALS.values(), ref)
+                check((before == after) == (status == "unchanged"), ref)
+                if status == "verified":
+                    outcome = "verified-correct" if after == GOALS[r["role"]] else "verified-wrong"
+        result.append(dict(r, outcome=outcome))
+    return result
+
+
+def report_ranges():
+    rows = range_trials(read("desktop-06/ranges-063.csv"))
+    report("TextEdit ranges 0.6.3", rows, lambda r: r["outcome"] == "verified-correct",
+           ("asr_ms", *DISPATCH, "voiced_to_observed_ms"))
+    print(" ", dict(Counter(r["outcome"] for r in rows)))
+
+
 def installed_checks():
     """Separate late verification from the original balanced voice cohorts."""
     rows = read("desktop-06/native.csv")

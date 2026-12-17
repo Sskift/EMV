@@ -84,6 +84,24 @@ func checkRequests() throws {
   check("输入关闭 Chrome 的所有窗口。", .desktop("输入关闭 Chrome 的所有窗口。"))
   check("在文本编辑的「EMV Demo」窗口里输入今天好吗？", .desktop("输入今天好吗？", app: "文本编辑", title: "EMV Demo"))
   check("在访达里点击下载", .desktop("点击下载", app: "访达"))
+  check("在阿里云盘里，点击共享", .desktop("点击共享", app: "阿里云盘"))
+  check("在示例中心中点击静音", .desktop("点击静音", app: "示例中心"))
+  check("在阿里云盘中输入在计算器里点击数字七", .desktop("输入在计算器里点击数字七", app: "阿里云盘"))
+  check("在文本编辑中，输入示例", .desktop("输入示例", app: "文本编辑"))
+  check("在腾讯会议里，点击静音。", .desktop("点击静音。", app: "腾讯会议"))
+  check("在 Chrome 的窗口里输入 Hello", .desktop("输入 Hello", app: "Chrome"))
+  check("在 Chrome 的窗口中,  请点击刷新", .desktop("点击刷新", app: "Chrome"))
+  check("在当前窗口里，点击确定", .desktop("点击确定"))
+  check("在计算器里面，点击数字七", .desktop("点击数字七", app: "计算器"))
+  check("在文本编辑的「会议中，周报」窗口里，输入好，今天。", .desktop("输入好，今天。", app: "文本编辑", title: "会议中，周报"))
+  check("在访达里，为什么点不了下载？", .answer)
+  check("在访达里，点击下载，点击图片", .desktop("点击下载，点击图片", app: "访达"))
+  for negative in ["在访达里，先别点下载", "在访达里，点击下载，算了", "在 Chrome 的窗口里，关闭所有窗口", "在访达里，点击下载，或者点击图片"] {
+    switch RequestRouter.classify(negative) {
+    case .stop, .clarify, .answer: yes(true)
+    default: fatalError("Unsafe scoped request: \(negative)")
+    }
+  }
   check("在 Safari 中向下滚动。", .desktop("向下滚动。", app: "Safari"))
   check("帮我在文本编辑里输入测试 ABC。", .desktop("输入测试 ABC。", app: "文本编辑"))
   check("切换到访达然后全选", .desktop("全选", app: "访达"))

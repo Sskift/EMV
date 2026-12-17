@@ -188,6 +188,7 @@ import VoiceCore
           ? .regular
           : (CommandLine.arguments[1].hasPrefix("--native-replay")
             || CommandLine.arguments[1] == "--native-dry"
+            || CommandLine.arguments[1] == "--named-editor-check"
             || WorkflowTrial.Mode(rawValue: CommandLine.arguments[1]) != nil
             ? .accessory : .prohibited))
       application.run()

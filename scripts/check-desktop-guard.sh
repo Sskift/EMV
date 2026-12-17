@@ -17,3 +17,10 @@ fi
 swiftc -parse-as-library -I "$tmp" "$tmp/libVoiceCore.a" "$tmp/Desktop.swift" \
   Tests/DesktopGuard/*.swift -o "$tmp/check"
 "$tmp/check"
+
+# The number overlay shares the fixture only. Its tests must not dispatch.
+swiftc -typecheck -I "$tmp" Sources/EMV/{Desktop,NumberSelection}.swift
+sed '/^import ApplicationServices$/d' Sources/EMV/NumberSelection.swift > "$tmp/NumberSelection.swift"
+swiftc -parse-as-library -I "$tmp" "$tmp/libVoiceCore.a" "$tmp"/{Desktop,NumberSelection}.swift \
+  Tests/DesktopGuard/FakePlatform.swift Tests/NumberSelection/Check.swift -o "$tmp/numbers"
+"$tmp/numbers"

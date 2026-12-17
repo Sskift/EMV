@@ -7,5 +7,5 @@ trap 'rm -rf "$tmp"' EXIT
 swift build --scratch-path "$tmp/build" --target VoiceCore
 build="$(swift build --scratch-path "$tmp/build" --show-bin-path)"
 swiftc -parse-as-library -I "$build/Modules" "$build"/VoiceCore.build/*.swift.o \
-  Sources/EMV/WindowActions.swift Tests/Windows/*.swift -o "$tmp/windows"
+  Sources/EMV/{WindowActions,SpokenWindow}.swift Tests/Windows/*.swift -o "$tmp/windows"
 "$tmp/windows"

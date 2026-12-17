@@ -259,8 +259,10 @@ enum TestUtility: String, CaseIterable {
       "EMV-" + UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(
       at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    // Keep the disposable title distinguishable from a numeric credential.
+    let code = UUID().uuidString.prefix(8)
     let file = temp.appendingPathComponent(
-      "EMV-verification-" + String(UUID().uuidString.prefix(8)) + ".txt")
+      "EMV-verification-\(code.prefix(4))X\(code.suffix(4)).txt")
     let contents = (1...96).map { "EMV keyboard verification / row \($0)" }.joined(separator: "\n")
     try Data(contents.utf8).write(to: file, options: .withoutOverwriting)
     let config = NSWorkspace.OpenConfiguration()
@@ -322,5 +324,118 @@ enum TestUtility: String, CaseIterable {
     case .top: return value.location == 0 && value.length == 0
     default: return false
     }
+  }
+}
+
+// A fixed, local diagnostic. It accepts no input files, app names, transcripts
+// or commands. Only a newly created document can be the destination.
+@MainActor struct EditorProof {
+  private let document: EditorDocument
+  let key: Shortcut
+  let phrase: String
+  let title: String
+
+  fileprivate init(document: EditorDocument, key: Shortcut, phrase: String, title: String) {
+    self.document = document
+    self.key = key
+    self.phrase = phrase
+    self.title = title
+  }
+
+  func validate(pid: pid_t, window: AXUIElement?) throws {
+    guard let window else { throw Problem("无法核实本轮临时窗口。") }
+    try document.validate(pid: pid, window: window)
+  }
+  func confirm(_ action: Action, scene: Scene) throws {
+    guard action == .key(key), [.selectAll, .top, .bottom].contains(key) else {
+      throw Problem("临时文档测试只允许选择与定位。")
+    }
+    try validate(pid: scene.pid, window: scene.window)
+    _ = try document.range()
+  }
+}
+
+extension EditorDocument {
+  fileprivate func validate(pid current: pid_t, window: AXUIElement) throws {
+    guard pid == current, let pinned, CFEqual(pinned, window),
+      let path = read(window, "AXDocument") as? String, let currentURL = URL(string: path),
+      currentURL.isFileURL,
+      currentURL.resolvingSymlinksInPath().standardizedFileURL
+        == file.resolvingSymlinksInPath().standardizedFileURL
+    else { throw Problem("目标与本轮临时文档不符，停止验证。") }
+  }
+
+  fileprivate func test(_ control: Control, startingFrom utility: NSRunningApplication) async throws
+  {
+    let id = file.deletingPathExtension().lastPathComponent
+    let goals: [(Shortcut, String)] = [(.selectAll, "全选"), (.bottom, "跳到文档末尾"), (.top, "跳到文档开头")]
+    for i in 0..<6 {
+      try Task.checkCancellation()
+      guard control.canDrive, AXIsProcessTrusted(), !utility.isTerminated else {
+        throw Problem("权限或测试应用已变化。")
+      }
+      let (key, phrase) = goals[i % 3]
+      let before = try range()
+      let start = try await WindowActions.prepare(.activate, app: "计算器", title: nil, frontPID: nil)
+      guard TestUtility.calculator.accepts(start), start.owner.instance == utility,
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+      else { throw Problem("请在独立时段保持测试窗口处于前台。") }
+      let activated = try await WindowActions.execute(start, confirmed: false, sourcePID: pid)
+      guard activated.success, NSWorkspace.shared.frontmostApplication == utility else {
+        throw Problem("无法核实计算器已在前台。")
+      }
+      let warm = !i.isMultiple(of: 2)
+      let proof = EditorProof(document: self, key: key, phrase: phrase, title: id)
+      let lead = try await control.submitNamedTrial(proof, source: utility, early: warm)
+      let m = control.metric
+      var row: [String: Any] = [
+        "index": i, "prepare": warm, "reused": m.usedWindowRead, "lead_ms": lead,
+        "document_length": count, "before_location": before.location,
+        "before_length": before.length,
+      ]
+      var ok = false
+      if let front = m.dispatched, let target = m.afterSwitch, m.switched,
+        !control.problem, target >= front
+      {
+        row["final_to_switch_ms"] = front
+        row["final_to_key_ms"] = target
+        for _ in 0..<50 {
+          let after = try range()
+          row["after_location"] = after.location
+          row["after_length"] = after.length
+          if accepts(after, for: key),
+            before.location != after.location || before.length != after.length
+          {
+            row["final_to_range_ms"] = Latency.now() - m.origin
+            ok = true
+            break
+          }
+          try await Task.sleep(for: .milliseconds(8))
+        }
+      }
+      if !ok {
+        row["stage"] = !m.switched ? "window" : m.afterSwitch == nil ? "key" : "range"
+      }
+      row["verified"] = ok
+      print(try SpeechWire.encode(row))
+      fflush(stdout)
+      guard ok else { throw Problem("没有核实目标选区，测试停止。") }
+    }
+  }
+}
+
+extension WorkflowTrial {
+  static func namedEditor() async throws {
+    let control = Control()
+    guard AXIsProcessTrusted(), control.canDrive else { throw Problem("请先允许 EMV 控制桌面。") }
+    let matching = NSRunningApplication.runningApplications(
+      withBundleIdentifier: TestUtility.calculator.rawValue)
+    guard matching.count == 1, let calc = matching.first, TestUtility.calculator.matches(calc)
+    else {
+      throw Problem("请先打开一份系统计算器。")
+    }
+    let doc = try await EditorDocument.open()
+    defer { control.stop(silent: true) }
+    try await doc.test(control, startingFrom: calc)
   }
 }

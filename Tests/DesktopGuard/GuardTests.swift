@@ -162,6 +162,391 @@ private final class Checks {
     }
   }
 
+  func windowAuthority() throws {
+    let changes: [(Fixture) -> Void] = [
+      { $0.fieldB["AXTopLevelUIElement"] = $0.sheet },
+      { $0.fieldB["AXWindow"] = $0.a },
+      { $0.fieldB["AXTopLevelUIElement"] = $0.errorField },
+      { $0.root["AXFocusedUIElement"] = $0.sheet },
+      { $0.root["AXFocusedUIElement"] = $0.fieldA },
+      { $0.root["AXFocusedUIElement"] = $0.errorField },
+      {
+        $0.root["AXFocusedWindow"] = nil
+        $0.root["AXMainWindow"] = $0.b
+        $0.root["AXFocusedUIElement"] = $0.fieldA
+      },
+      {
+        $0.root["AXFocusedWindow"] = nil
+        $0.root["AXMainWindow"] = $0.b
+        $0.root["AXFocusedUIElement"] = nil
+      },
+      { $0.b["AXModal"] = NSNumber(value: true) },
+      { $0.b["AXMinimized"] = NSNumber(value: true) },
+      { $0.b["AXSubrole"] = "AXDialog" as NSString },
+      { $0.b["AXSubrole"] = "AXSystemDialog" as NSString },
+      { $0.b["AXSheets"] = [$0.sheet] as NSArray },
+      { $0.b["AXChildren"] = [$0.button, $0.fieldB, $0.sheet] as NSArray },
+      { $0.b["AXSheets"] = $0.errorField },
+      { $0.b.batchFailure = true },
+      { $0.fieldB.batchFailure = true },
+    ]
+    for (i, change) in changes.enumerated() {
+      let f = Fixture.reset()
+      let scene = Desktop.scan(f.scene)
+      change(f)
+      for action in [Action.key(.selectAll), .click(1), .scroll(120), .type("Hello")] {
+        try blocked("reject sheet, uncertain or conflicting owner \(i), \(action)") {
+          try Desktop.execute(action, scene, point: .zero)
+        }
+      }
+    }
+    let controlChanges: [(Fixture) -> Void] = [
+      { $0.button["AXTopLevelUIElement"] = $0.sheet },
+      { $0.button["AXTopLevelUIElement"] = $0.a },
+      {
+        $0.button["AXTopLevelUIElement"] = $0.b
+        $0.button["AXWindow"] = $0.a
+      },
+      {
+        $0.button["AXTopLevelUIElement"] = $0.a
+        $0.button["AXWindow"] = nil
+      },
+      { $0.button["AXWindow"] = nil },
+      { $0.button["AXTopLevelUIElement"] = $0.errorField },
+      { $0.fieldB["AXTopLevelUIElement"] = $0.sheet },
+    ]
+    for (i, change) in controlChanges.enumerated() {
+      for physical in [false, true] {
+        let f = Fixture.reset()
+        let scene = Desktop.scan(f.scene)
+        if physical {
+          f.button.actions = []
+          f.inspectHit = { change(f) }
+        } else {
+          f.inspectActions = { change(f) }
+        }
+        try blocked("button or focus owner changed before dispatch \(i)") {
+          try Desktop.execute(.click(1), scene, point: .zero)
+        }
+      }
+    }
+    let sheet = Fixture.reset()
+    sheet.b["AXChildren"] = [sheet.button, sheet.sheet] as NSArray
+    let overlay = Desktop.scan(sheet.scene)
+    check(
+      overlay.targets.isEmpty && !overlay.scanComplete, "do not expose sheet or parent controls")
+    try blocked("sheet visible in AXChildren only") {
+      try Desktop.execute(.key(.copy), overlay, point: .zero)
+    }
+    for budget in [0.0, 145.0] {
+      let fixture = Fixture.reset()
+      var context = fixture.scene
+      context.requiredTitle = nil
+      fixture.b["AXTitle"] = fixture.errorField
+      let failedPin = Desktop.scan(context, budget: budget)
+      fixture.b["AXTitle"] = "new document" as NSString
+      try blocked("a failed title read cannot act on the next document") {
+        try Desktop.execute(.key(.copy), failedPin, point: .zero)
+      }
+      let captured = Desktop.scan(context, budget: budget)
+      let ocr = captured.windowOnly()
+      check(
+        ocr.scannedTitle == "new document"
+          && ocr.directChildren == [fixture.button, fixture.fieldB],
+        "keep the document and child scope when discarding labels")
+      check(
+        ocr.targets.isEmpty && ocr.refs.isEmpty && ocr.checkedStates.isEmpty
+          && ocr.numberedSelection == nil && !ocr.scanComplete, "OCR retains no control labels")
+      try ocr.checked()
+      fixture.b["AXTitle"] = fixture.errorField
+      try blocked("title timeout when checking OCR") {
+        try ocr.checked()
+        return Delivery("unexpected")
+      }
+      fixture.b["AXTitle"] = "changed tab" as NSString
+      try blocked("changed title at OCR time", contains: "文档") {
+        try ocr.windowOnly(frame: ocr.rect).checked()
+        return Delivery("unexpected")
+      }
+      fixture.b["AXTitle"] = "new document" as NSString
+      fixture.b["AXChildren"] = [fixture.button, fixture.sheet, fixture.fieldB] as NSArray
+      try blocked("attached sheet appeared before recognition", contains: "对话框") {
+        try ocr.checked()
+        return Delivery("unexpected")
+      }
+      let during = Desktop.scan(context, budget: budget)
+      check(during.blockingSheet, "AXSheets unsupported, detect existing sheet in direct children")
+      for action in [Action.key(.selectAll), .scroll(45), .type("Hello")] {
+        try blocked("existing sheet on initial read") {
+          try Desktop.execute(action, during, point: .zero)
+        }
+      }
+      try blocked("existing sheet before the OCR scope was copied") {
+        try during.windowOnly().checked()
+        return Delivery("unexpected")
+      }
+    }
+    for mode in 0..<6 {
+      let f = Fixture.reset()
+      switch mode {
+      case 0: f.b["AXSheets"] = f.errorField
+      case 1: f.button["AXModal"] = NSNumber(value: true)
+      case 2: f.button["AXSubrole"] = "AXDialog" as NSString
+      case 3: f.button.batchFailure = true
+      case 4: f.b["AXSheets"] = [f.sheet] as NSArray
+      default:
+        f.b["AXSheets"] = [] as NSArray
+        f.b["AXChildren"] = [f.fieldB, f.sheet] as NSArray
+      }
+      let scene = Desktop.scan(f.scene, budget: 0)
+      try blocked("reject unsafe shortcut pin \(mode)") {
+        try Desktop.execute(.key(.selectAll), scene, point: .zero)
+      }
+    }
+    let unsupported = Fixture.reset()
+    unsupported.b["AXTitle"] = unsupported.errorField
+    unsupported.fieldError = .attributeUnsupported
+    var noTitle = unsupported.scene
+    noTitle.requiredTitle = nil
+    let untitled = Desktop.scan(noTitle, budget: 0)
+    _ = try Desktop.execute(.key(.copy), untitled, point: .zero)
+    check(unsupported.events == ["keyDown", "keyUp"], "untitled window may remain untitled")
+    unsupported.events = []
+    unsupported.b["AXTitle"] = "new document" as NSString
+    try blocked("a new title appeared", contains: "文档") {
+      try Desktop.execute(.key(.copy), untitled, point: .zero)
+    }
+    let fast = Fixture.reset()
+    let shallow = Desktop.scan(fast.scene, budget: 0)
+    fast.b["AXChildren"] = [fast.sheet, fast.button, fast.fieldB] as NSArray
+    try blocked("new sheet on key-only path", contains: "对话框") {
+      try Desktop.execute(.key(.copy), shallow, point: .zero)
+    }
+    fast.b["AXChildren"] =
+      [fast.button, fast.fieldB, AXUIElement("Hint", role: "AXGroup")] as NSArray
+    _ = try Desktop.execute(.key(.copy), shallow, point: .zero)
+    check(fast.events == ["keyDown", "keyUp"], "ordinary additions to a changing UI")
+    fast.root["AXFocusedWindow"] = fast.a
+    fast.a["AXTitle"] = "B" as NSString
+    for budget in [0.0, 145.0] {
+      let other = Desktop.scan(shallow, budget: budget)
+      check(other.window == nil && other.targets.isEmpty, "same-title window cannot replace a pin")
+    }
+    let secure = Fixture.reset()
+    secure.secure = true
+    try blocked("secure input active") {
+      try Desktop.execute(.key(.copy), secure.scene, point: .zero)
+    }
+    for mode in 0...3 {
+      let f = Fixture.reset()
+      f.button["AXWindow"] = nil
+      f.button["AXTopLevelUIElement"] = f.b
+      f.b["AXSheets"] = f.errorField
+      f.fieldError = .attributeUnsupported
+      switch mode {
+      case 0: f.root["AXFocusedUIElement"] = nil
+      case 1: f.root["AXFocusedUIElement"] = f.b
+      case 2:
+        f.root["AXFocusedWindow"] = nil
+        f.root["AXMainWindow"] = f.b
+      default: f.fieldB["AXTopLevelUIElement"] = nil
+      }
+      let scene = Desktop.scan(f.scene)
+      _ = try Desktop.execute(.click(1), scene, point: .zero)
+      _ = try Desktop.execute(.key(.selectAll), scene, point: .zero)
+      _ = try Desktop.execute(.scroll(40), scene, point: .zero)
+      check(f.events == ["AXPress:Next", "keyDown", "keyUp", "scroll"], "valid ownership \(mode)")
+    }
+  }
+
+  func truncation() throws {
+    func controls(
+      _ count: Int, duplicate: Bool = false, groups: Bool = false,
+      first: String = "继续", last: String? = nil
+    ) -> Fixture {
+      let f = Fixture.reset()
+      f.b["AXSize"] = NSValue(size: CGSize(width: 2048, height: 1600))
+      let nodes = (1...count).map { i -> AXUIElement in
+        let primary = i == 1 || (i == count && duplicate)
+        let label = primary ? first : i == count ? (last ?? "项目\(i)") : "项目\(i)"
+        let node = AXUIElement(label, role: primary || !groups ? "AXButton" : "AXGroup")
+        node["AXWindow"] = f.b
+        node["AXSize"] = NSValue(size: CGSize(width: 40, height: 24))
+        node["AXPosition"] = NSValue(point: CGPoint(x: 20 + (i % 40) * 49, y: 30 + (i / 40) * 31))
+        return node
+      }
+      f.b["AXChildren"] = nodes as NSArray
+      return f
+    }
+    let calculator = "com.apple.calculator"
+    for (bundle, first, last, request) in [
+      (calculator, "Point", "Decimal", "点击小数点"),
+      (calculator, "Decimal", "小数点", "点击小数点"),
+      (calculator, "Add", "加号", "点击加号"),
+      (calculator, "7", "数字7", "点击数字七"),
+      ("fixture", "Show Sidebar", "显示侧边栏", "点击显示侧边栏"),
+    ] {
+      let f = controls(161, first: first, last: last)
+      var context = f.scene
+      context.bundle = bundle
+      var scene = Desktop.scan(context, budget: 2_000)
+      let action = try LocalizedButton.resolve(request, bundle: bundle, targets: scene.targets)
+      check(!scene.scanComplete && action == .click(1), "apparent unique match for \(request)")
+      try blocked("hidden alias \(last) of \(first)", contains: "编号") {
+        try Desktop.execute(action!, scene, point: .zero)
+      }
+      scene.numberedSelection = 1
+      _ = try Desktop.execute(.click(1), scene, point: .zero)
+      check(f.events == ["AXPress:\(first)"], "explicit number still identifies \(first)")
+    }
+    let seven = Target(1, "数字7", "AXButton", .zero)
+    check(
+      LocalizedButton.verificationTokens(for: seven, bundle: calculator) == ["7", "数字7", "数字七"],
+      "all aliases sharing a keypad digit are indexed together")
+    for physical in [false, true] {
+      let f = Fixture.reset()
+      var original = Desktop.scan(f.scene)
+      let second = AXUIElement("Next", role: "AXButton")
+      second["AXWindow"] = f.b
+      let append = { f.b["AXChildren"] = [f.button, f.fieldB, second] as NSArray }
+      if physical {
+        f.button.actions = []
+        f.inspectHit = append
+      } else {
+        f.inspectActions = append
+      }
+      check(original.scanComplete, "late duplicate starts from a complete tree")
+      try blocked("new button appended after planning", contains: "控件列表") {
+        try Desktop.execute(.click(1), original, point: .zero)
+      }
+      f.inspectHit = nil
+      f.inspectActions = nil
+      original.numberedSelection = 1
+      _ = try Desktop.execute(.click(1), original, point: .zero)
+      check(
+        f.events == (physical ? ["leftMouseDown", "leftMouseUp"] : ["AXPress:Next"]),
+        "number can still identify the original button")
+      f.events = []
+      f.b["AXChildren"] = [second, f.fieldB] as NSArray
+      try blocked("detached original must not be replaced by its namesake", contains: "编号") {
+        try Desktop.execute(.click(1), original, point: .zero)
+      }
+    }
+    for (bundle, count) in [(calculator, 2), ("fixture", 161)] {
+      let f = controls(count, first: "Point", last: "Decimal")
+      var context = f.scene
+      context.bundle = bundle
+      let scene = Desktop.scan(context, budget: 2_000)
+      let action = try Router.route("点击「Point」", in: scene.targets)
+      check(action == .click(1), "literal title selects Point")
+      _ = try Desktop.execute(action!, scene, point: .zero)
+      check(f.events == ["AXPress:Point"], "preserve complete trees and non-keypad routing")
+    }
+    for count in [2, 160, 161, 750] {
+      let f = controls(count, duplicate: true)
+      let scene = Desktop.scan(f.scene, budget: 2_000)
+      check(scene.scanComplete == (count <= 160), "control cap \(count)")
+      check(scene.scannedTitle == "B", "capture title locally")
+      try blocked("duplicate at index \(count)", contains: "同名") {
+        guard let action = try Router.route("点击继续", in: scene.targets) else {
+          fatalError("missing route")
+        }
+        return try Desktop.execute(action, scene, point: .zero)
+      }
+      var numbered = scene
+      numbered.numberedSelection = 1
+      try blocked("number does not authorize another button", contains: "编号") {
+        try Desktop.execute(.click(2), numbered, point: .zero)
+      }
+      _ = try Desktop.execute(.click(1), numbered, point: .zero)
+      check(f.events == ["AXPress:继续"], "explicit number binds only selected control")
+      f.events = []
+      let again = Desktop.scan(numbered, budget: 0)
+      check(
+        again.numberedSelection == nil && !again.scanComplete && again.scannedTitle == "B"
+          && again.targets.isEmpty, "window-only scan cannot retain a numbered selection")
+      _ = try Desktop.execute(.key(.copy), again, point: .zero)
+      check(f.events == ["keyDown", "keyUp"], "window-only shortcut")
+    }
+    for count in [161, 750, 951, 1_801] {
+      let f = controls(count, groups: count > 161)
+      var scene = Desktop.scan(f.scene, budget: 2_000)
+      check(!scene.scanComplete, "partial tree at \(count) nodes")
+      if count > 1_800 {
+        try blocked("still truncated after bounded verification", contains: "编号") {
+          try Desktop.execute(.click(1), scene, point: .zero)
+        }
+        scene.numberedSelection = 1
+      }
+      _ = try Desktop.execute(.click(1), scene, point: .zero)
+      check(f.events == ["AXPress:继续"], "safe large-window click \(count)")
+    }
+    let hidden = controls(161)
+    var children = hidden.b["AXChildren"] as! [AXUIElement]
+    children.insert(hidden.sheet, at: 161)
+    hidden.b["AXChildren"] = children as NSArray
+    var partialScope = Desktop.scan(hidden.scene, budget: 2_000)
+    check(
+      !partialScope.scanComplete && partialScope.uncheckedChildren.contains(hidden.sheet),
+      "unvisited direct children do not count as known")
+    partialScope.numberedSelection = 1
+    try blocked("a sheet was beyond the candidate cap", contains: "对话框") {
+      try Desktop.execute(.click(1), partialScope, point: .zero)
+    }
+    try blocked("retain unknown children through the OCR scope", contains: "对话框") {
+      try partialScope.windowOnly().checked()
+      return Delivery("unexpected")
+    }
+    let beyond = controls(951, duplicate: true, groups: true)
+    let sparse = Desktop.scan(beyond.scene, budget: 2_000)
+    try blocked("duplicate beyond queue cap", contains: "同名") {
+      try Desktop.execute(.click(1), sparse, point: .zero)
+    }
+    let fault = Fixture.reset()
+    fault.fieldB.batchFailure = true
+    fault.root["AXFocusedUIElement"] = fault.b
+    let partial = Desktop.scan(fault.scene)
+    check(!partial.scanComplete, "unread subtree")
+    try blocked("read failure persisted", contains: "编号") {
+      try Desktop.execute(.click(1), partial, point: .zero)
+    }
+    fault.fieldB.batchFailure = false
+    _ = try Desktop.execute(.click(1), partial, point: .zero)
+    check(fault.events == ["AXPress:Next"], "recovered read verifies same node")
+    fault.events = []
+    let replacement = AXUIElement("Next", role: "AXButton")
+    replacement["AXWindow"] = fault.b
+    fault.b["AXChildren"] = [replacement] as NSArray
+    try blocked("same label and geometry, new AX identity") {
+      try Desktop.execute(.click(1), partial, point: .zero)
+    }
+    let broken = Fixture.reset()
+    broken.fieldB["AXChildren"] = broken.errorField
+    let incomplete = Desktop.scan(broken.scene)
+    check(!incomplete.scanComplete, "per-attribute timeouts count as missing data")
+    try blocked("AXChildren read timed out", contains: "编号") {
+      try Desktop.execute(.click(1), incomplete, point: .zero)
+    }
+    broken.fieldError = .noValue
+    check(Desktop.scan(broken.scene).scanComplete, "optional absent AXChildren is a valid leaf")
+    let numbered = Fixture.reset()
+    var bare = numbered.scene
+    bare.requiredTitle = nil
+    var original = Desktop.scan(bare)
+    let pinned = Desktop.scan(bare, budget: 0)
+    numbered.b["AXTitle"] = "Different tab" as NSString
+    try blocked("foreground control moved to another tab", contains: "文档") {
+      try Desktop.execute(.click(1), original, point: .zero)
+    }
+    try blocked("foreground shortcut moved to another tab", contains: "文档") {
+      try Desktop.execute(.key(.selectAll), pinned, point: .zero)
+    }
+    original.numberedSelection = 1
+    try blocked("numbered document changed", contains: "文档") {
+      try Desktop.execute(.click(1), original, point: .zero)
+    }
+  }
+
   func cancellation() async throws {
     for mode in 0..<4 {
       try await Task {
@@ -198,6 +583,8 @@ private enum GuardTests {
     let cases = Checks()
     try cases.writing()
     try cases.clicks()
+    try cases.windowAuthority()
+    try cases.truncation()
     try await cases.cancellation()
     print("PASS \(cases.count) desktop guard checks using simulated macOS interfaces only")
   }

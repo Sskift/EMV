@@ -25,6 +25,33 @@ public enum LocalizedButton {
     return aliases
   }()
 
+  // A truncated list may hide the literal Chinese label or a second valid
+  // translation. This index only widens duplicate detection, never routing.
+  private static func index(_ table: [String: [String]]) -> [String: Set<String>] {
+    var groups = [String: Set<String>]()
+    for (key, names) in table {
+      let tokens = Set(([key] + names).map(Router.token))
+      var group = tokens
+      for token in tokens {
+        if let existing = groups[token] { group.formUnion(existing) }
+      }
+      // Two different utterances can map to one key, e.g. 数字七 and 数字7.
+      for token in group { groups[token] = group }
+    }
+    return groups
+  }
+  private static let commonGroups = index(common)
+  private static let keypadGroups = index(keypad)
+
+  public static func verificationTokens(for target: Target, bundle: String) -> Set<String> {
+    guard target.role == "AXButton" else { return [target.token] }
+    var tokens = commonGroups[target.token] ?? [target.token]
+    if bundle == "com.apple.calculator", let keys = keypadGroups[target.token] {
+      tokens.formUnion(keys)
+    }
+    return tokens
+  }
+
   public static func resolve(_ text: String, bundle: String, targets: [Target]) throws -> Action? {
     guard !targets.isEmpty, let request = Router.query(text),
       !text.contains(where: { "「」“”‘’\"".contains($0) }),

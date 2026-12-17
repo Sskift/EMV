@@ -6,7 +6,8 @@ import VoiceCore
 extension Scene {
   func sameSurface(_ other: Scene) -> Bool {
     guard pid == other.pid, bundle == other.bundle, app == other.app, targets == other.targets,
-      rect == other.rect
+      rect == other.rect, requiredTitle == other.requiredTitle, scannedTitle == other.scannedTitle,
+      scanComplete == other.scanComplete
     else { return false }
     switch (window, other.window) {
     case (let a?, let b?): return CFEqual(a, b)

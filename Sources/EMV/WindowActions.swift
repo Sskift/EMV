@@ -54,9 +54,12 @@ enum WindowActions {
     }
   }
 
-  static func execute(_ plan: Plan, confirmed: Bool) async throws -> Result {
-    try await offMain {
-      try await plan.execute(confirmed: confirmed, using: MacWindows())
+  static func execute(_ plan: Plan, confirmed: Bool, sourcePID: pid_t?) async throws -> Result {
+    guard plan.kind == .list || (sourcePID ?? 0) > 0 else {
+      throw Problem("无法确认指令发出时的前台应用，请重新发出指令。")
+    }
+    return try await offMain {
+      try await plan.execute(confirmed: confirmed, using: MacWindows(), sourcePID: sourcePID)
     }
   }
 
@@ -313,6 +316,17 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
   var targetRect: CGRect? { kind == .list ? nil : targets.first?.frame }
   var requiresConfirmation: Bool { kind == .close || kind == .closeAll }
 
+  /// The read used to plan focus can also establish the original document for
+  /// a following control request. Retain the stricter action-window checks.
+  func controlWindow(app: String, title: String?, front: pid_t?) throws -> ID {
+    guard kind == .focus, app == requestedApp, title == requestedTitle, let pid,
+      let id = targetWindow,
+      try before.actionWindow(title: title, foreground: pid == front) == id
+    else { throw Problem("目标窗口已变化，请重新指定应用或窗口。") }
+    return id
+  }
+  var controlTitle: String? { kind == .focus ? targets.first?.title : nil }
+
   private final class Gate {
     private let lock = NSLock()
     private var used = false
@@ -390,9 +404,9 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
       requestedApp: app, requestedTitle: title)
   }
 
-  func execute<D: WindowDriver>(confirmed: Bool, using driver: D, verifyMS: Double = 900)
-    async throws -> WindowActions.Result where D.ID == ID
-  {
+  func execute<D: WindowDriver>(
+    confirmed: Bool, using driver: D, sourcePID: pid_t? = nil, verifyMS: Double = 900
+  ) async throws -> WindowActions.Result where D.ID == ID {
     try Task.checkCancellation()
     guard !requiresConfirmation || confirmed else { throw Problem("请先确认要关闭的窗口。") }
     guard Latency.now() - created < 30_000, gate.claim() else {
@@ -402,11 +416,24 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
     var sent: Double?
     var completed = 0
     var pending = Dictionary(uniqueKeysWithValues: before.items.map { ($0.id, $0.title) })
+    // The user may have moved elsewhere while the plan was queued or AX
+    // was reading. Only our own activation may move focus between native
+    // calls (for example, unminimize -> activate -> AXRaise).
+    let canSwitch = kind == .activate || kind == .focus || kind == .next || kind == .previous
+    func verifySource(_ front: pid_t?) throws {
+      guard let sourcePID, front != sourcePID else { return }
+      guard sent != nil, canSwitch, let pid, front == pid else {
+        throw Problem("操作期间前台应用改变，已停止。")
+      }
+    }
+    if sourcePID != nil { try verifySource(driver.front) }
     func markSent() throws {
       // Button and window reads can block. Re-check immediately before
       // each native mutation.
       try Task.checkCancellation()
-      guard !needsFront || driver.front == pid else { throw Problem("前台应用已切换，已停止操作。") }
+      let front = driver.front
+      try verifySource(front)
+      guard !needsFront || front == pid else { throw Problem("前台应用已切换，已停止操作。") }
       if sent == nil { sent = Latency.now() }
     }
     do {
@@ -432,12 +459,21 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
             current.matches(pending),
             !(tracksFocus && completed == 0 && current.focused != before.focused)
           else { throw Problem("窗口或标题已变化，请重新发出指令。") }
+          if kind == .focus && requestedTitle == nil
+            && item.minimized != target.minimized
+          {
+            throw Problem("切换前目标窗口的最小化状态已变化。")
+          }
           if requiresConfirmation
             && (!item.closable || (kind == .closeAll && !current.items.allSatisfy(\.closable)))
           {
             throw Problem("有窗口已不允许关闭。")
           }
-          if try alreadyDone(item, focused: driver.front == pid && current.focused == item.id) {
+          let front = driver.front
+          // A switch by the user during snapshot() cannot authorize follow-up
+          // input via a successful "already focused" result.
+          try verifySource(front)
+          if try alreadyDone(item, focused: front == pid && current.focused == item.id) {
             return .init(message: "窗口已经处于所需状态。", sent: nil, completed: 1, total: 1)
           }
           try Task.checkCancellation()
@@ -499,7 +535,7 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
   }
 
   private func validateOwner<D: WindowDriver>(using driver: D) throws {
-    if let requestedApp, requiresConfirmation || kind == .activate {
+    if let requestedApp, requiresConfirmation || kind == .activate || kind == .focus {
       guard try WindowOwner.match(requestedApp, among: driver.running) == owner else {
         throw Problem("目标应用实例已变化，未继续操作。")
       }

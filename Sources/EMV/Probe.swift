@@ -29,6 +29,9 @@ import VoiceCore
       return
     }
     switch args.first {
+    case "--named-editor-check":
+      guard args.count == 1 else { throw Problem("此验证不接受额外参数。") }
+      try await WorkflowTrial.namedEditor()
     case "--configure-planner":
       let data = FileHandle.standardInput.readDataToEndOfFile()
       guard let input = try JSONSerialization.jsonObject(with: data) as? [String: String],

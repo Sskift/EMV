@@ -1,4 +1,4 @@
-# 在 macOS 上复查 0.6.1 和 0.6.2
+# 在 macOS 上复查 EMV 0.6 系列
 
 ## 从原始数据重算
 
@@ -45,6 +45,25 @@ open -n -g -W --stdout "$run_dir/editor.ndjson" --stderr "$run_dir/editor.err" \
 
 输入与结果对照见 [voice.csv](../../docs/data/desktop-06/voice.csv)。`utility` 是预期的系统应用标识，`verified` 还要求状态变化和派发回执。`not-sent` 代表没有确认成功的派发记录，后台可能已经创建进程。`rejected` 表示诊断未接受识别结果或目标变化。只判断语义的 `classified` 不能计入实际完成率。诊断模式的应用限定清单不会限制普通主界面。
 
+[文档定位用例](ranges.csv)还包含「跳到文档末尾」「跳到文档开头」。可按以下顺序运行 9 条按键提交的合成语音。同样计入语音服务用量。
+
+```sh
+open -n -g -W --stdout "$run_dir/ranges.ndjson" --stderr "$run_dir/ranges.err" \
+  "$app" --args --editor-replay "$run_dir/voice/"{Ti,Ed,Me}-{select,docend,docstart}.pcm
+```
+
+### 跨应用预读对照
+
+0.6.3 起可使用独立的本机检查。先打开系统计算器，确认只运行一份。在 EMV 开启桌面控制和「边听边规划」。保持前台空闲。命令不接受额外参数，不开麦也不调用网络，会打开新的临时文档，在计算器与文本编辑间切换六次。实际选择和移入文首、文末只在测试文档生效，文档内容保持不变，结束后留在前台供检查。
+
+```sh
+open -n -g -W --stdout "$run_dir/named.ndjson" --stderr "$run_dir/named.err" \
+  "$app" --args --named-editor-check
+python3 -B scripts/named_editor_report.py "$run_dir/named.ndjson"
+```
+
+顺序为全选、文尾、文首各两轮。从无预读开始逐项交替。预读组给同一条带应用名和唯一窗口名的指令预留约 300 ms，定稿后仍须重新核对焦点、标题、文件路径和选区。记录 `prepare`、`lead_ms` 和 `reused`，用来区分计划预读、实际提前时间和是否用上。分别由 `final_to_switch_ms`、`final_to_key_ms`、`final_to_range_ms` 记录定稿到切换请求、实际发键和读回变化的时间。计入浮窗和核验的开销，不含转写或说话时间。若中途失去焦点或无法验证即停止，不会自动续跑。[计分程序](../../scripts/named_editor_report.py)只给六条完整、选区连续且方向正确的结果计时，预读没有命中的情况仍归入尝试预读组。中断的批次请另列原因和完成数。
+
 ### 选区与按钮回执的评分
 
 `editor.csv` 是初始两组音频的原始目标。旧版 `verified` 仅保证动作符合系统识别到的口令，须再次和原始目标比对。`unchanged`、方向相反、没有通过路由的条目保留在分母。0.6.2 起，临时文档还输出 `document_length`、`before_location`、`before_length`、`after_location`、`after_length`。全选对应 (0, N)，文末对应 (N, 0)，文首对应 (0, 0)。所有坐标只来自本次诊断自己创建的固定文本。
@@ -65,7 +84,7 @@ Tests/LiveVerification/replay-cloud.sh /path/to/miniwob-plusplus --build-only
 
 ## 可选的本机应用名称覆盖检查
 
-下面的离线工具会查看常规安装目录下的应用包元数据和正在运行的普通应用。它对每个名称生成「打开」请求，调用正式的只读启动计划，比较目标的包标识和实际路径。另有 14 种纯文字模板，包括指定文档、最小化、批量关闭、提问和否定。没有读取任何用户窗口或文档，禁止执行计划，不会启动应用或访问网络。输出只有计数和本地查找耗时。普通应用不含后台服务、仅菜单栏应用、系统验证界面和 EMV 本身。
+下面的离线工具会查看常规安装目录下的应用包元数据和正在运行的普通应用。它对每个名称生成「打开」请求，调用正式的只读启动计划，比较目标的包标识和实际路径。另有 19 种纯文字模板，包括指定文档、最小化、批量关闭、提问和否定。没有读取任何用户窗口或文档，禁止执行计划，不会启动应用或访问网络。输出只有计数和本地查找耗时。普通应用不含后台服务、仅菜单栏应用、系统验证界面和 EMV 本身。
 
 ```sh
 swift build -c release --target VoiceCore

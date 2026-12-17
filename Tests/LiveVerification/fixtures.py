@@ -32,7 +32,7 @@ def main():
     parser.add_argument("new_directory", type=Path)
     args = parser.parse_args()
     items = {}
-    for table in [SOURCE, Path(__file__).with_name("editor.csv"),
+    for table in [SOURCE, Path(__file__).with_name("editor.csv"), Path(__file__).with_name("ranges.csv"),
                   SOURCE.with_name("native.csv"), SOURCE.with_name("answer-062.csv")]:
         with table.open(encoding="utf8", newline="") as source:
             for row in csv.DictReader(source):
