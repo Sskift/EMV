@@ -406,6 +406,21 @@ private final class ReplyWindow: NSPanel {
     if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
   }
 
+  func prewarmIfIdle() {
+    guard window == nil, !manuallyClosed, flushTask == nil, expiryTask == nil,
+          latestText.isEmpty, model.text.isEmpty,
+          latestPhase == .idle, model.phase == .idle,
+          !hovered, !compactShort, anchorScreen == nil, anchorPointer == .zero,
+          avoidedPointer == nil, pendingAvoidedDesktopPoint == nil,
+          !avoidanceBlocked, !model.isExpanded, model.followsTail else { return }
+    _ = prepareWindow()
+    host.layoutSubtreeIfNeeded()
+  }
+
+  var prewarmSnapshot: (window: NSWindow?, modelText: String, hasTasks: Bool) {
+    (window, model.text, flushTask != nil || expiryTask != nil)
+  }
+
   func show(_ text: String, phase: ReplyPhase) {
     latestText = text
     latestPhase = phase

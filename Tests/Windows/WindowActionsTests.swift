@@ -32,6 +32,8 @@ private final class Simulation: WindowDriver {
   var events: [ID] = []
   var launches = 0
   var reads = 0
+  var buttonReads: [ID] = []
+  var duringButtonRead: ((Simulation, ID) throws -> Void)?
   var duringRead: ((Simulation) -> Void)?
   var beforeSend: ((Simulation) -> Void)?
   var betweenSends: ((Simulation) -> Void)?
@@ -77,6 +79,14 @@ private final class Simulation: WindowDriver {
       throw WindowReadInProgress()
     }
     return state
+  }
+
+  func prepareButton(_ kind: WindowOperation, to item: Item, in owner: WindowOwner) throws
+    -> WindowButtonPress
+  {
+    buttonReads.append(item.id)
+    try duringButtonRead?(self, item.id)
+    return { try self.send(kind, to: item, in: owner, markSent: $0) }
   }
 
   private func beginMutation(_ markSent: () throws -> Void) throws {
@@ -385,6 +395,129 @@ private final class Suite {
     try await rejects("replayed confirmation") { _ = try await sim.execute(plan, confirmed: true) }
     try await rejects("all without named app") { _ = try sim.prepare(.closeAll, app: nil) }
     check(sim.events.count == 3, "no extra sends")
+  }
+
+  func closeTransition() async throws {
+    let pair = WindowOwner(pid: 71, name: "EMVPair", bundle: "test.pair", url: nil, launch: nil)
+    func fixture() -> Simulation {
+      let sim = Simulation()
+      sim.front = pair.pid
+      sim.running[0] = pair
+      sim.state.items = [Simulation.item(1, "晴天"), Simulation.item(2, "晴天归档")]
+      sim.afterSend = { $0.state.focused = $0.state.items.first?.id }
+      return sim
+    }
+    func confirm(_ sim: Simulation, _ ms: Double = 900) async throws -> WindowActions.Result {
+      let plan = try sim.prepare(.closeAll, app: pair.name)
+      return try await plan.execute(confirmed: true, using: sim, sourcePID: 71, verifyMS: ms)
+    }
+
+    // Read 1 selects the pair, read 2 checks the first window, read 3
+    // confirms its disappearance. Only read 4 and later may recover here.
+    for failing in ["none", "list", "button", "both", "exit"] {
+      let sim = fixture()
+      let plan = try sim.prepare(.closeAll, app: pair.name)
+      sim.duringRead = {
+        if $0.reads == 4 && ["list", "both", "exit"].contains(failing) { $0.transientReads = 1 }
+      }
+      sim.duringButtonRead = {
+        if $1 == 2 && $0.buttonReads.count == 2 && ["button", "both"].contains(failing) {
+          throw WindowReadInProgress()
+        }
+      }
+      if failing == "exit" {
+        sim.afterSend = { if $0.events == [1, 2] { $0.terminateTarget() } }
+      }
+      try await rejects("unconfirmed pair") { _ = try await sim.execute(plan) }
+      check(sim.reads == 1 && sim.buttonReads.isEmpty && sim.events.isEmpty, "no early action")
+      let result = try await plan.execute(confirmed: true, using: sim, sourcePID: 71)
+      check(sim.events == [1, 2] && result.acceptedCloseRequests == 2, "one press each \(failing)")
+      check(!result.interrupted && result.finishedByExit == (failing == "exit"), "exit evidence")
+      check(result.completed == (failing == "exit" ? 1 : 2), "do not count exit as AX close")
+      if failing == "none" { check(sim.reads == 5 && sim.buttonReads == [1, 2], "fast path") }
+      if failing == "list" { check(sim.reads == 6 && result.success, "recover the fourth read") }
+      if failing == "button" {
+        check(sim.reads == 6 && sim.buttonReads == [1, 2, 2], "full recheck for a stale button")
+      }
+      try await rejects("one approval consumed") {
+        _ = try await sim.execute(plan, confirmed: true)
+      }
+    }
+
+    let changes: [(String, (Simulation) -> Void)] = [
+      ("sheet", { $0.state.modal = true }),
+      ("title", { $0.state.items[0] = Simulation.item(2, "新文档") }),
+      ("identity", { $0.state.items[0] = Simulation.item(7, "晴天归档") }),
+      ("extra", { $0.state.items.append(Simulation.item(3, "其他窗口")) }),
+      ("disabled", { $0.state.items[0].closable = false }),
+      ("permission", { $0.denyRead = true }),
+      ("exit", { $0.terminateTarget() }),
+      (
+        "replacement",
+        {
+          $0.running[0] = WindowOwner(
+            pid: 71, name: "EMVPair", bundle: pair.bundle, url: nil, launch: Date())
+        }
+      ),
+      ("other front", { $0.front = 72 }),
+      ("missing front", { $0.front = nil }),
+    ]
+    for (scenario, change) in changes {
+      let sim = fixture()
+      sim.duringButtonRead = {
+        if $1 == 2 && $0.buttonReads.count == 2 {
+          change($0)
+          throw WindowReadInProgress()
+        }
+      }
+      let result = try await confirm(sim)
+      check(
+        result.interrupted && result.completed == 1 && result.acceptedCloseRequests == 1
+          && !result.observedTermination && sim.exitReads == 0, "stop on \(scenario)")
+      check(sim.events == [1] && sim.buttonReads == [1, 2], "changed scope \(scenario)")
+    }
+    for ms in [0.0, 900.0] {
+      let sim = fixture()
+      sim.duringRead = { if $0.reads >= 4 { $0.transientReads = 1 } }
+      let result = try await confirm(sim, ms)
+      check(sim.events == [1] && result.interrupted && result.completed == 1, "bounded retries")
+      check(ms == 0 ? sim.reads == 4 : (5...8).contains(sim.reads), "bounded read count")
+    }
+    let first = fixture()
+    first.duringRead = { if $0.reads == 2 { $0.transientReads = 1 } }
+    do {
+      _ = try await confirm(first)
+      fatalError("retries cannot start before a verified close")
+    } catch is WindowReadInProgress {
+      check(first.reads == 2 && first.events.isEmpty, "first close still fails closed")
+    }
+    let rejected = fixture()
+    rejected.duringButtonRead = { _, id in if id == 2 { throw Problem("按钮不可用") } }
+    let rejectedResult = try await confirm(rejected)
+    check(
+      rejectedResult.interrupted && rejected.buttonReads == [1, 2] && rejected.events == [1],
+      "a permanent button failure never retries")
+    let attempted = fixture()
+    attempted.afterSend = { if $0.events.count == 2 { throw WindowReadInProgress() } }
+    let unknown = try await confirm(attempted)
+    check(
+      unknown.interrupted && unknown.completed == 1 && unknown.acceptedCloseRequests == 1
+        && attempted.events == [1, 2] && attempted.buttonReads == [1, 2] && attempted.reads == 4,
+      "same error after dispatch is not a retryable observation")
+    let stopped = try await Task {
+      let sim = fixture()
+      sim.duringRead = {
+        if $0.reads == 4 {
+          $0.transientReads = 1
+          withUnsafeCurrentTask { $0?.cancel() }
+        }
+      }
+      do { _ = try await confirm(sim) } catch is CancellationError {
+        return sim.events == [1] && sim.reads == 4
+      }
+      return false
+    }.value
+    check(stopped, "cancel during transition")
   }
 
   func closeExit() async throws {
@@ -1185,6 +1318,7 @@ private enum WindowActionsTests {
     suite.check(WindowOwner.canTarget(nil), "regular running app without bundle ID")
     try await suite.names()
     try await suite.closeBatch()
+    try await suite.closeTransition()
     try await suite.closeExit()
     try await suite.stalePlan()
     try await suite.interrupted()

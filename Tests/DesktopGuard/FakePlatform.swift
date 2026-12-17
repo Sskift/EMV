@@ -63,6 +63,7 @@ final class Fixture {
   var hit: AXUIElement?
   var hitStatus = AXError.success
   var hitPoints = [CGPoint]()
+  var controlScans = 0
   var front = true
   var trusted = true
   var secure = false
@@ -171,6 +172,9 @@ func AXUIElementCopyMultipleAttributeValues(
   _ node: AXUIElement, _ keys: CFArray, _ options: [Int], _ output: inout CFArray?
 ) -> AXError {
   guard !node.batchFailure else { return .cannotComplete }
+  if node === Fixture.current.b, (keys as! [String]) == Desktop.fields {
+    Fixture.current.controlScans += 1
+  }
   output = (keys as! [String]).map { node[$0] ?? NSNull() } as CFArray
   return .success
 }

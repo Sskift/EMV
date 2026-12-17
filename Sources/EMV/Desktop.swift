@@ -24,6 +24,16 @@ struct Scene {
   // Local-only records. Never include an AX object or control value in a
   // message to a service. A non-empty set denotes the *only* missing fields.
   var missingSubroles: Set<AXUIElement> = []
+  // Only the initial, post-activation calculator scan may retain this local
+  // evidence. No Calculator expression values or guessed labels are read.
+  struct CalculatorRead {
+    let owner: NSRunningApplication
+    var groups = [AXUIElement: [AXUIElement]]()
+    var gaps = [AXUIElement: (name: String, frame: CGRect)]()
+  }
+  var calculatorRead: CalculatorRead?
+  // Only a recovered sequence inherits this restriction on subsequent scans.
+  var calculatorLock: (owner: NSRunningApplication, pad: AXUIElement)?
   var numberedSelection: Int? = nil
   // Only a dedicated, local number overlay can mint an unnamed binding.
   // Never reinterpret an arbitrary empty label as a safe button.
@@ -74,6 +84,8 @@ struct Scene {
     scope.scanComplete = false
     scope.scanIssue = nil
     scope.missingSubroles = []
+    scope.calculatorRead = nil
+    scope.calculatorLock = nil
     if let frame { scope.rect = frame }
     return scope
   }
@@ -312,8 +324,10 @@ enum Desktop {
     "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXHelp", "AXPosition", "AXSize",
     "AXEnabled", "AXChildren", "AXPlaceholderValue", "AXProtectedContent", "AXModal",
   ]
-  static func scan(_ context: Scene, budget: Double = 145) -> Scene {
-    collect(context, budget: budget, matching: nil)
+  static func scan(
+    _ context: Scene, budget: Double = 145, activatedCalculator: NSRunningApplication? = nil
+  ) -> Scene {
+    collect(context, budget: budget, matching: nil, activatedCalculator: activatedCalculator)
   }
 
   /// Use only on an explicit "show numbers" request. Keep the original
@@ -469,6 +483,7 @@ enum Desktop {
   // click on a partial tree, do a bounded second pass retaining only matches.
   private static func collect(
     _ context: Scene, budget: Double, matching tokens: Set<String>?,
+    activatedCalculator: NSRunningApplication? = nil,
     numbered: Bool = false,
     missing: ((Scene.UnnamedButton) -> Void)? = nil,
     failure: ((String) -> Void)? = nil
@@ -476,6 +491,7 @@ enum Desktop {
     -> Scene
   {
     var scene = context
+    scene.calculatorRead = nil
     scene.refs = [:]
     scene.checkedStates = [:]
     scene.targets = []
@@ -510,6 +526,11 @@ enum Desktop {
       return scene
     }
     scene.window = w
+    if let app = activatedCalculator, scene.calculatorLock == nil,
+      ownsCalculator(app, scene)
+    {
+      scene.calculatorRead = .init(owner: app)
+    }
     let maxNodes = tokens == nil ? 750 : 1800
     let maxQueue = tokens == nil ? 950 : maxNodes
     let maxTargets = tokens == nil ? 160 : 2
@@ -566,6 +587,25 @@ enum Desktop {
         break
       }
       let hasErrors = a.contains(where: failed)
+      if scene.calculatorRead != nil {
+        if hasErrors && !a.allSatisfy(fieldLocal) {
+          // Permission changes and invalid object errors are not timing gaps.
+          scene.calculatorRead = nil
+        } else if role == "AXButton", a[7] as? Bool == true,
+          ![5, 6, 8, 10, 11].contains(where: { failed(a[$0]) }),
+          [10, 11].allSatisfy({ absent(a[$0]) || a[$0] as? Bool == false }),
+          [2, 3, 4, 9].allSatisfy({ absent(a[$0]) || failed(a[$0]) || a[$0] is String }),
+          absent(a[1]) || failed(a[1]) || a[1] as? String == "",
+          let rect = frame(a[5], a[6]), scene.rect.contains(rect),
+          let name = controlName(a, order: [2, 3, 9, 4], checkErrors: false),
+          name.isEmpty
+            || (hasErrors
+              && LocalizedButton.keypadAliases(
+                for: name, bundle: scene.bundle) != nil)
+        {
+          scene.calculatorRead?.gaps[node] = (name, rect)
+        }
+      }
       if hasErrors {
         if failed(a[1]), fieldLocal(a[1]), !a.dropFirst(2).contains(where: failed) {
           gaps.insert(node)
@@ -593,6 +633,11 @@ enum Desktop {
         !isCloseButton(role, a[1] as? String)
       else { continue }
       if let children = a[8] as? [AXUIElement] {
+        if scene.calculatorRead != nil, role == "AXGroup", (10...48).contains(children.count),
+          Set(children).count == children.count
+        {
+          scene.calculatorRead?.groups[node] = children
+        }
         let room = maxQueue - queue.count
         if children.count > room && scene.scanIssue == nil { scene.scanIssue = .budget }
         if missing != nil {
@@ -686,6 +731,132 @@ enum Desktop {
     return scene
   }
 
+  private static func ownsCalculator(_ owner: NSRunningApplication, _ scene: Scene) -> Bool {
+    guard !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+      scene.bundle == "com.apple.calculator", owner.processIdentifier == scene.pid,
+      !owner.isTerminated, owner.bundleIdentifier == scene.bundle,
+      let app = NSWorkspace.shared.frontmostApplication, owner.isEqual(app), !app.isTerminated,
+      app.processIdentifier == scene.pid, app.bundleIdentifier == scene.bundle,
+      app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path
+        == "/System/Applications/Calculator.app"
+    else { return false }
+    return true
+  }
+
+  /// At most one extra observation, before any keypad input. Constrain the
+  /// read to the exact application instance, window, board and children seen
+  /// on activation. No recovery from a missing tree or an ambiguous label.
+  static func calculatorAfterActivation(_ text: String, in first: Scene) async -> Scene? {
+    guard let evidence = first.calculatorRead, !evidence.gaps.isEmpty,
+      first.numberedSelection == nil, first.unnamedButtons.isEmpty,
+      first.scanIssue != .structure, !first.blockingSheet, let window = first.window,
+      first.scannedTitle?.isEmpty == false, first.calculatorLock == nil,
+      let roots = first.directChildren, !roots.isEmpty,
+      first.requiredTitle.map({ $0 == first.scannedTitle }) ?? true,
+      ExplicitSequence.missingCalculatorKeys(text, bundle: first.bundle, in: first.targets)
+    else { return nil }
+    let known = first.targets.filter { LocalizedButton.isKeypadButton($0, bundle: first.bundle) }
+    let groups = evidence.groups.filter { _, keys in
+      keys.contains(where: { evidence.gaps[$0] != nil })
+        && known.allSatisfy { item in first.refs[item.id].map(keys.contains) == true }
+    }
+    guard groups.count == 1, let (pad, keys) = groups.first else { return nil }
+    // A label skipped because its subrole failed still counts against
+    // uniqueness, even if it vanishes from the subsequent read.
+    var claimed = Set(first.targets.map(\.token))
+    for (node, gap) in evidence.gaps where !gap.name.isEmpty && !first.refs.values.contains(node) {
+      guard keys.contains(node),
+        let aliases = LocalizedButton.keypadAliases(for: gap.name, bundle: first.bundle),
+        claimed.isDisjoint(with: aliases)
+      else { return nil }
+      claimed.formUnion(aliases)
+    }
+    let owner = evidence.owner
+    let deadline = min(first.captured + 145, first.captured - first.cost + 240)
+    func current() -> Bool {
+      let now = Latency.now()
+      return first.captured <= now && now < deadline && ownsCalculator(owner, first)
+    }
+    func scoped() -> Bool {
+      guard current(), (try? first.checked(forControl: pad)) != nil,
+        let a = attributes(pad, ["AXChildren", "AXRole", "AXModal", "AXProtectedContent"]),
+        !a.contains(where: failed), a[0] as? [AXUIElement] == keys, a[1] as? String == "AXGroup",
+        [2, 3].allSatisfy({ absent(a[$0]) || a[$0] as? Bool == false })
+      else { return false }
+      return current()
+    }
+    guard scoped(), Latency.now() + 16 < deadline else { return nil }
+    do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return nil }
+    guard scoped() else { return nil }
+    let remaining = deadline - Latency.now()
+    guard remaining > 0 else { return nil }
+    var fresh = scan(first, budget: remaining)
+    guard current(), let live = fresh.window, CFEqual(window, live),
+      fresh.scannedTitle == first.scannedTitle, fresh.directChildren == roots,
+      fresh.rect == first.rect, !fresh.blockingSheet,
+      fresh.scanComplete || !fresh.missingSubroles.isEmpty,
+      let plan = try? ExplicitSequence.parse(text, bundle: fresh.bundle, in: fresh.targets),
+      plan.boundKeypad,
+      (try? plan.preflight(in: fresh.targets, checked: fresh.checkedStates)) != nil
+    else { return nil }
+    // Discovery IDs are per scan. Never substitute a new control, even if
+    // the new object happens to have the same index, name and position.
+    for old in first.targets {
+      guard let ref = first.refs[old.id],
+        let item = fresh.targets.first(where: { fresh.refs[$0.id] == ref }),
+        item.name == old.name, item.role == old.role, item.frame == old.frame,
+        first.checkedStates[old.id] == fresh.checkedStates[item.id]
+      else { return nil }
+    }
+    for (node, gap) in evidence.gaps where !gap.name.isEmpty {
+      guard let item = fresh.targets.first(where: { fresh.refs[$0.id] == node }),
+        gap.name == item.name, gap.frame == item.frame, item.role == "AXButton"
+      else { return nil }
+    }
+    var selected = [(AXUIElement, Target)]()
+    var recovered = false
+    for index in plan.steps.indices {
+      guard current(),
+        case .click(let id) = try? plan.action(at: index, in: fresh.targets, checked: [:]),
+        let item = fresh.targets.first(where: { $0.id == id }), let node = fresh.refs[id],
+        keys.contains(node)
+      else { return nil }
+      if !first.refs.values.contains(node) {
+        guard let gap = evidence.gaps[node], gap.frame == item.frame,
+          gap.name.isEmpty || gap.name == item.name
+        else { return nil }
+        recovered = true
+      }
+      if index == 0 {
+        guard let hit = hit(at: item.center, deadline: deadline),
+          let anchor = try? liveAnchor(node, hit: hit, scene: fresh),
+          (try? fresh.checked(forControl: anchor)) != nil, current()
+        else { return nil }
+      }
+      var actions: CFArray?
+      var pid: pid_t = 0
+      guard AXUIElementGetPid(node, &pid) == .success, pid == first.pid,
+        AXUIElementCopyActionNames(node, &actions) == .success,
+        (actions as? [String])?.contains("AXPress") == true,
+        let a = attributes(
+          node,
+          [
+            "AXEnabled", "AXHidden", "AXVisible", "AXWindow", "AXTopLevelUIElement", "AXParent",
+            "AXPosition", "AXSize",
+          ]),
+        !a.contains(where: failed), a[0] as? Bool == true,
+        absent(a[1]) || a[1] as? Bool == false, absent(a[2]) || a[2] as? Bool == true,
+        belongs(a[3], a[4], to: window), element(a[5]) == pad, frame(a[6], a[7]) == item.frame
+      else { return nil }
+      selected.append((node, item))
+    }
+    guard recovered, current(),
+      verifiedCalculatorKeys(selected, scene: fresh, deadline: deadline), scoped()
+    else { return nil }
+    fresh.calculatorLock = (owner, pad)
+    return fresh
+  }
+
   /// Calculator can fail to return subroles outside the keypad even when all
   /// keys are readable. Only the original system application and a complete,
   /// live keypad qualify for a narrower uniqueness check. A partial keypad
@@ -693,9 +864,19 @@ enum Desktop {
   private static func verifiedKeypad(
     _ node: AXUIElement, target: Target, scene: Scene
   ) -> Bool {
+    guard !scene.missingSubroles.isEmpty || scene.calculatorLock != nil else { return false }
+    return verifiedCalculatorKeys([(node, target)], scene: scene)
+  }
+
+  private static func verifiedCalculatorKeys(
+    _ requested: [(AXUIElement, Target)], scene: Scene, deadline: Double? = nil
+  )
+    -> Bool
+  {
     let start = Latency.now()
-    guard LocalizedButton.isKeypadButton(target, bundle: scene.bundle),
-      !scene.missingSubroles.isEmpty, !IsSecureEventInputEnabled(),
+    guard let node = requested.first?.0,
+      requested.allSatisfy({ LocalizedButton.isKeypadButton($0.1, bundle: scene.bundle) }),
+      !IsSecureEventInputEnabled(),
       let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated,
       app.processIdentifier == scene.pid, app.bundleIdentifier == scene.bundle,
       app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path
@@ -707,13 +888,16 @@ enum Desktop {
       (10...48).contains(keys.count), Set(keys).count == keys.count, keys.contains(node),
       scene.missingSubroles.isDisjoint(with: keys)
     else { return false }
-    let aliases = LocalizedButton.verificationTokens(for: target, bundle: scene.bundle)
+    let bindings = requested.map { node, target in
+      (node, target.name, LocalizedButton.verificationTokens(for: target, bundle: scene.bundle))
+    }
     let digits = Set((0...9).map(String.init))
     var found = Set<String>()
     var displays = Set<String>()
-    var selected = false
+    var selected = Set<AXUIElement>()
     for key in keys {
-      guard !Task.isCancelled, Latency.now() - start < 100 else { return false }
+      guard !Task.isCancelled, Latency.now() < min(start + 100, deadline ?? .infinity)
+      else { return false }
       AXUIElementSetMessagingTimeout(key, 0.045)
       guard
         let values = attributes(
@@ -738,12 +922,14 @@ enum Desktop {
       if digits.contains(name) {
         guard found.insert(name).inserted else { return false }
       }
-      if aliases.contains(Router.token(name)) {
-        guard !selected, CFEqual(node, key), name == target.name else { return false }
-        selected = true
+      let token = Router.token(name)
+      for (expected, label, aliases) in bindings where aliases.contains(token) {
+        guard CFEqual(expected, key), name == label, selected.insert(key).inserted
+        else { return false }
       }
     }
-    guard selected, found == digits, displays.contains("StandardInputView"), !Task.isCancelled,
+    guard selected.count == bindings.count, found == digits, displays.contains("StandardInputView"),
+      !Task.isCancelled,
       read(parent, "AXChildren") as? [AXUIElement] == keys
     else { return false }
     return true
@@ -982,6 +1168,11 @@ enum Desktop {
       throw Problem("选项状态已发生变化，已停止。")
     }
     try scene.checked(forControl: anchor)
+    if let lock = scene.calculatorLock {
+      guard keypad, !physical, element(node, "AXParent") == lock.pad,
+        ownsCalculator(lock.owner, scene)
+      else { throw Problem("计算器实例或键盘已变化，已停止。") }
+    }
     if recheckHit && IsSecureEventInputEnabled() {
       throw Problem("安全输入期间不能点击控件。")
     }
@@ -1001,6 +1192,7 @@ enum Desktop {
       else { throw Problem("请先显示编号，并核对无名按钮。") }
     }
     let selection = try verifySelection(node, target: target, scene: scene)
+    let keypad = selection == .keypad || scene.calculatorLock != nil
     AXUIElementSetMessagingTimeout(node, 0.10)
     if editable.contains(target.role) {
       try verifyControl(node, target: target, scene: scene)
@@ -1014,11 +1206,11 @@ enum Desktop {
       let actions = names as? [String]
     else { throw Problem("无法确认控件动作，未发送输入") }
     if actions.contains("AXPress") {
-      if selection == .keypad, !verifiedKeypad(node, target: target, scene: scene) {
+      if keypad, !verifiedKeypad(node, target: target, scene: scene) {
         throw Problem(
           "控件列表不完整（控件属性读取失败），请核对编号后再试。", reason: .unverifiedControl)
       }
-      try verifyControl(node, target: target, scene: scene, keypad: selection == .keypad)
+      try verifyControl(node, target: target, scene: scene, keypad: keypad)
       AXUIElementSetMessagingTimeout(node, 0.6)
       try Task.checkCancellation()
       let sent = Latency.now()
@@ -1028,7 +1220,7 @@ enum Desktop {
       return Delivery("AXPress", at: sent)
     }
     guard !scene.isUnnamedNumber(target.id) else { throw Problem("无名按钮不可按下，未发送点击。") }
-    guard selection != .keypad else { throw Problem("计算器按键不支持安全按下，未点击。") }
+    guard !keypad else { throw Problem("计算器按键不支持安全按下，未点击。") }
     // Only post a physical click after hit-testing the *same* live element.
     let p = target.center
     try verifyControl(node, target: target, scene: scene, physical: true)

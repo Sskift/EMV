@@ -180,6 +180,17 @@ struct Measurements {
   private var numbered: (scene: Scene, suggested: Bool)?
   private var namedTrial: EditorProof?
   private(set) var trialFocusReads: WindowActions.FocusReads?
+  private(set) var trialMilestones: [String: Double] = [:]
+  // Only the fixed TextEdit test records these points. No titles,
+  // input, error strings or application identifiers are included.
+  private enum Milestone: String {
+    case lookup, selected, feedback, preflight, focused, scanned, validated
+    case proof, dispatch
+  }
+  private func markTrial(_ stage: Milestone) {
+    guard namedTrial != nil else { return }
+    trialMilestones[stage.rawValue] = Latency.now() - metric.origin
+  }
   private var timeline = DispatchTimeline()
   private var labelClock: Double = 0
   private var end: Double?
@@ -238,6 +249,15 @@ struct Measurements {
     desktopObservation = nil
     lastApplication = nil
     desktopTarget = ""
+  }
+  @discardableResult
+  func prepareIdleReply() -> Double? {
+    guard showReplyPanel, !showSettings, !working, !listening, !awaitingApproval,
+      replyText.isEmpty, replyPhase == .idle, !Task.isCancelled
+    else { return nil }
+    let begin = Latency.now()
+    replyPanel.prewarmIfIdle()
+    return Latency.now() - begin
   }
   private func reply(_ text: String, _ phase: ReplyPhase) {
     guard replyText != text || replyPhase != phase else { return }
@@ -921,13 +941,38 @@ struct Measurements {
         }
         overlay.clearLabels()
         numbered = nil
-        if !lab, fast == nil,
-          let steps = try ExplicitSequence.parse(text, bundle: scene.bundle, in: scene.targets)
-        {
-          pending?.discard()
-          try await runSequence(
-            steps, initial: scene, drive: drive, id: id, fence: fence, ticket: ticket)
-          return
+        if !lab, fast == nil {
+          let steps: ExplicitSequence?
+          do {
+            steps = try ExplicitSequence.parse(text, bundle: scene.bundle, in: scene.targets)
+          } catch {
+            // Retry observation only, never an activation, approval or input.
+            guard scoped, drive, canDrive, trusted, command == id, metric.switched,
+              !forcePlanner, selection == nil, scene.calculatorRead?.gaps.isEmpty == false,
+              startingPID.map({ $0 > 0 && $0 != scene.pid }) == true
+            else { throw error }
+            pending?.discard()
+            let before = scene
+            let job = Task.detached(priority: .userInitiated) {
+              await Desktop.calculatorAfterActivation(text, in: before)
+            }
+            let replacement = await withTaskCancellationHandler {
+              await job.value
+            } onCancel: {
+              job.cancel()
+            }
+            try Task.checkCancellation()
+            guard command == id, canDrive, trusted else { throw CancellationError() }
+            guard let replacement else { throw error }
+            scene = replacement
+            steps = try ExplicitSequence.parse(text, bundle: scene.bundle, in: scene.targets)
+          }
+          if let steps {
+            pending?.discard()
+            try await runSequence(
+              steps, initial: scene, drive: drive, id: id, fence: fence, ticket: ticket)
+            return
+          }
         }
         var local = fast ?? selection?.action
         if local == nil && !forcePlanner { local = try Router.route(text, in: scene.targets) }
@@ -1210,11 +1255,14 @@ struct Measurements {
   private func validate(_ scene: Scene) async throws {
     try await Task.detached(priority: .userInitiated) { try scene.checked() }.value
   }
-  private func fresh(_ scene: Scene, needsControls: Bool = true) async -> Scene {
+  private func fresh(
+    _ scene: Scene, needsControls: Bool = true, activatedCalculator: NSRunningApplication? = nil
+  ) async -> Scene {
     // A key, scroll, literal text or explicit OCR request only needs the
     // current window and bounds. Skip the control tree, never the identity checks.
     let job = Task.detached(priority: .userInitiated) {
-      needsControls ? Desktop.scan(scene) : Desktop.scan(scene, budget: 0)
+      if needsControls { return Desktop.scan(scene, activatedCalculator: activatedCalculator) }
+      return Desktop.scan(scene, budget: 0)
     }
     return await withTaskCancellationHandler {
       await job.value
@@ -1355,11 +1403,13 @@ struct Measurements {
         recordFirstDispatch(sent, remote: remote)
         route += " · 启动"
       default:
+        markTrial(.proof)
         try namedTrial?.confirm(action, scene: scene)
         // Moving is intent. Pulse only after the OS has acknowledged the
         // attempt. A rejected target must never look like a completed click.
         let delivery: Delivery
         do {
+          markTrial(.dispatch)
           delivery = try await Desktop.dispatch(action, scene, point: position) {
             draw(markPrevious: !shown)
           }
@@ -1663,6 +1713,7 @@ extension Control {
     ticket: CorrectionFence.Ticket?
   ) async throws -> Scene {
     guard trusted else { throw Problem("请先在系统设置中允许 EMV 使用辅助功能。") }
+    markTrial(.lookup)
     let pid: pid_t
     var focus: WindowActions.Plan?
     if let name {
@@ -1720,9 +1771,12 @@ extension Control {
       guard let activation = focus, activation.pid == pid, let expected = activation.targetWindow,
         CFEqual(expected, original)
       else { throw Problem("目标窗口不再唯一，请切到相应窗口重试。") }
+      markTrial(.selected)
       try namedTrial?.validate(pid: pid, window: original)
       try await validateAuthority(id, fence: fence, ticket: ticket)
+      markTrial(.feedback)
       reply("正在切到\(target.app)，接下来会核对目标窗口。", .intent)
+      markTrial(.preflight)
       let result = try await WindowActions.execute(
         activation, confirmed: false, sourcePID: startingPID,
         allowAXActivation: drive && canDrive)
@@ -1730,17 +1784,24 @@ extension Control {
       guard command == id, canDrive else { throw CancellationError() }
       if namedTrial != nil && result.sent != nil { trialFocusReads = result.focusReads }
       guard result.success else { throw Problem(result.message) }
+      markTrial(.focused)
       if let sent = result.sent {
         metric.switched = true
         recordFirstDispatch(sent)
       }
     }
-    let scene = await fresh(target, needsControls: needsControls)
+    let postActivation =
+      drive && metric.switched && target.bundle == "com.apple.calculator"
+      && startingPID.map({ $0 > 0 && $0 != pid }) == true
+    let scene = await fresh(
+      target, needsControls: needsControls, activatedCalculator: postActivation ? app : nil)
+    markTrial(.scanned)
     try Task.checkCancellation()
     guard let current = scene.window, CFEqual(original, current), !app.isTerminated,
       !drive || (canDrive && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
     else { throw Problem("目标窗口或前台应用已变化，未继续操作。") }
     if drive { try await validate(scene) }
+    markTrial(.validated)
     return scene
   }
 }
@@ -1799,6 +1860,7 @@ extension Control {
     else { throw Problem("固定指令或前台验证失败。") }
     namedTrial = proof
     trialFocusReads = nil
+    trialMilestones.removeAll(keepingCapacity: true)
     defer { namedTrial = nil }
     let begin = Latency.now()
     if early {

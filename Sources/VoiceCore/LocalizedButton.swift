@@ -69,6 +69,12 @@ public enum LocalizedButton {
     bundle == calculator && keypad[Router.token(label)] != nil
   }
 
+  /// Only for rejecting possible collisions. An observed title is not a command.
+  public static func keypadAliases(for name: String, bundle: String) -> Set<String>? {
+    guard bundle == calculator else { return nil }
+    return keypadGroups[Router.token(name)]
+  }
+
   /// Keep the real AX title for later checks. IDs belong to one scan only.
   /// An additional alias, even in a different role, invalidates the match.
   struct Key: Equatable, Sendable {

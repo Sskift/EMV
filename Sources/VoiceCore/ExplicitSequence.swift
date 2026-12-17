@@ -17,6 +17,34 @@ public struct ExplicitSequence: Equatable, Sendable {
   public let steps: [Item]
   public var boundKeypad: Bool { !steps.isEmpty && steps.allSatisfy { $0.key != nil } }
 
+  /// A missing key can mask a later ambiguity in parse(_:bundle:in:).
+  /// Check the entire literal request before permitting another observation.
+  /// This predicate never binds a key or returns an action.
+  public static func missingCalculatorKeys(_ text: String, bundle: String, in targets: [Target])
+    -> Bool
+  {
+    guard bundle == LocalizedButton.calculator, let raw = try? parse(text) else { return false }
+    var used = Set<String>()
+    var missing = false
+    for item in raw.steps {
+      guard !item.quoted, !item.selection, !item.requiresApproval,
+        item.role == nil || item.role == "AXButton",
+        LocalizedButton.isKeypadRequest(item.label, bundle: bundle),
+        let tokens = LocalizedButton.keypadAliases(for: item.label, bundle: bundle),
+        used.isDisjoint(with: tokens)
+      else { return false }
+      used.formUnion(tokens)
+      if !targets.contains(where: { tokens.contains($0.token) }) {
+        missing = true
+        continue
+      }
+      guard let key = try? LocalizedButton.bindKey(item.label, bundle: bundle, in: targets),
+        (try? key.target(in: targets)) != nil
+      else { return false }
+    }
+    return missing
+  }
+
   private static let clickRoles: Set<String> = ["AXButton", "AXLink", "AXTab", "AXMenuItem"]
   private static let selectable: Set<String> = ["AXCheckBox", "AXRadioButton"]
   private static let roles: [(String, String)] = [

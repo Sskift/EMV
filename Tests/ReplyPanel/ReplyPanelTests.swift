@@ -35,6 +35,7 @@ enum ReplyPanelTests {
     do {
       let args = Array(CommandLine.arguments.dropFirst())
       guard args.count <= 1 else { throw Failure(description: "usage: ReplyPanelTests [PNG_DIRECTORY]") }
+      try checkPrewarm()
       try checkRules()
       if let path = args.first {
         let output = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
@@ -50,6 +51,39 @@ enum ReplyPanelTests {
 
   private static func require(_ value: @autoclosure () -> Bool, _ message: String) throws {
     if !value() { throw Failure(description: message) }
+  }
+
+  private static func checkPrewarm() throws {
+    let probe = ReplyPanelActionProbe()
+    let panel = ReplyPanel()
+    panel.onStop = { probe.stopCalls += 1 }
+    let initial = panel.prewarmSnapshot
+    panel.prewarmIfIdle()
+    let first = panel.prewarmSnapshot
+    let window = try requireValue(first.window, "prewarm must create a window")
+    let hosting = try requireValue(
+      window.contentView as? NSHostingView<ReplyPanelView>, "prewarm must create the real hosting view")
+    try require(hosting.window === window, "prewarmed hosting view must belong to its window")
+    try requireHidden(window, "prewarm")
+    let size = window.frame.size
+    panel.prewarmIfIdle()
+    let repeated = panel.prewarmSnapshot
+    try require(repeated.window === window, "prewarm must reuse its window")
+    try require(repeated.modelText == initial.modelText && repeated.hasTasks == initial.hasTasks,
+                "prewarm must preserve model and task state")
+    try require(repeated.window?.frame.size == size, "prewarm must preserve window size")
+    try requireHidden(window, "repeated prewarm")
+
+    let nonempty = ReplyPanel()
+    nonempty.show("非空", phase: .idle)
+    nonempty.prewarmIfIdle()
+    try require(nonempty.prewarmSnapshot.window == nil, "nonempty idle state must not prewarm")
+    try require(probe.stopCalls == 0, "prewarm must not stop the reply")
+  }
+
+  private static func requireValue<T>(_ value: T?, _ message: String) throws -> T {
+    guard let value else { throw Failure(description: message) }
+    return value
   }
 
   private static func checkRules() throws {

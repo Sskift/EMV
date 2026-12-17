@@ -344,6 +344,10 @@ struct WindowSnapshot<ID: Hashable> {
   }
 }
 
+// Preparing a button reads only. Calling the returned operation is the one
+// mutation boundary and always happens outside the read-retry loop.
+typealias WindowButtonPress = (_ markSent: () throws -> Void) throws -> Void
+
 /// A driver separates the AX boundary from selection and verification. Tests
 /// use plain identifiers and cannot reach a real process or request permission.
 protocol WindowDriver {
@@ -354,6 +358,8 @@ protocol WindowDriver {
   func exitObservation(_ owner: WindowOwner) -> WindowExitObservation
   func installed(named: String) throws -> WindowOwner?
   func snapshot(_ owner: WindowOwner) throws -> WindowSnapshot<ID>
+  func prepareButton(_ kind: WindowOperation, to item: ManagedWindow<ID>, in owner: WindowOwner)
+    throws -> WindowButtonPress
   func activate(_ owner: WindowOwner, markSent: () throws -> Void) async throws -> pid_t
   func send(
     _ kind: WindowOperation, to item: ManagedWindow<ID>, in owner: WindowOwner,
@@ -366,6 +372,14 @@ enum WindowExitObservation {
 }
 
 extension WindowDriver {
+  // Drivers without a separate button lookup defer their entire send to the
+  // non-retryable stage. An error there cannot restart the operation.
+  func prepareButton(_ kind: WindowOperation, to item: ManagedWindow<ID>, in owner: WindowOwner)
+    throws -> WindowButtonPress
+  {
+    { try send(kind, to: item, in: owner, markSent: $0) }
+  }
+
   // An absent PID, failed AX query, or missing entry in running is insufficient.
   func exitObservation(_ owner: WindowOwner) -> WindowExitObservation { .unavailable }
 
@@ -550,6 +564,7 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
       try verifySource(front)
       guard !needsFront || front == pid else { throw Problem("前台应用已切换，已停止操作。") }
       if requiresConfirmation {
+        guard Latency.now() - created < 30_000 else { throw Problem("关闭确认已超时，未继续操作。") }
         guard closeAttempts == accepted else { throw Problem("关闭请求已尝试发送，不会重复发送。") }
         closeAttempts += 1
       }
@@ -577,36 +592,64 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
         completed = 1
       } else {
         for target in targets {
-          try Task.checkCancellation()
-          try validateOwner(using: driver)
-          let current = try driver.snapshot(owner)
-          guard !current.modal else { throw Problem("请先处理应用的对话框。") }
-          guard let item = current.find(target.id), item.title == target.title,
-            item.restoreOnly == target.restoreOnly,
-            !item.restoreOnly || (kind == .restore && item.minimized == true),
-            current.matches(pending),
-            !(tracksFocus && completed == 0 && current.focused != before.focused)
-          else { throw Problem("窗口或标题已变化，请重新发出指令。") }
-          if (kind == .focus && requestedTitle == nil || kind == .restore)
-            && item.minimized != target.minimized
-          {
-            throw Problem("切换前目标窗口的最小化状态已变化。")
+          typealias CheckedTarget = (
+            item: ManagedWindow<ID>, focused: Bool, button: WindowButtonPress?
+          )
+          func inspect() throws -> CheckedTarget {
+            try Task.checkCancellation()
+            try validateOwner(using: driver)
+            let current = try driver.snapshot(owner)
+            guard !current.modal else { throw Problem("请先处理应用的对话框。") }
+            guard let item = current.find(target.id), item.title == target.title,
+              item.restoreOnly == target.restoreOnly,
+              !item.restoreOnly || (kind == .restore && item.minimized == true),
+              current.matches(pending),
+              !(tracksFocus && completed == 0 && current.focused != before.focused)
+            else { throw Problem("窗口或标题已变化，请重新发出指令。") }
+            if (kind == .focus && requestedTitle == nil || kind == .restore)
+              && item.minimized != target.minimized
+            {
+              throw Problem("切换前目标窗口的最小化状态已变化。")
+            }
+            if requiresConfirmation
+              && (!item.closable || (kind == .closeAll && !current.items.allSatisfy(\.closable)))
+            {
+              throw Problem("有窗口已不允许关闭。")
+            }
+            let front = driver.front
+            // A switch by the user during snapshot() cannot authorize follow-up
+            // input via a successful "already focused" result.
+            try verifySource(front)
+            let button =
+              requiresConfirmation ? try driver.prepareButton(kind, to: item, in: owner) : nil
+            return (item, front == pid && current.verifiedFocus == item.id, button)
           }
-          if requiresConfirmation
-            && (!item.closable || (kind == .closeAll && !current.items.allSatisfy(\.closable)))
+
+          let step: CheckedTarget
+          if kind == .closeAll && completed > 0 && completed == accepted
+            && accepted == closeAttempts
           {
-            throw Problem("有窗口已不允许关闭。")
+            try verifySource(driver.front)
+            step = try await inspectNextClose(
+              within: verifyMS,
+              check: {
+                try verifySource(driver.front)
+                try validateOwner(using: driver)
+              }, read: inspect)
+          } else {
+            step = try inspect()
           }
-          let front = driver.front
-          // A switch by the user during snapshot() cannot authorize follow-up
-          // input via a successful "already focused" result.
-          try verifySource(front)
-          if try alreadyDone(item, focused: front == pid && current.verifiedFocus == item.id) {
+          let item = step.item
+          if try alreadyDone(item, focused: step.focused) {
             return .init(message: "窗口已经处于所需状态。", sent: nil, completed: 1, total: 1)
           }
           try Task.checkCancellation()
           do {
-            try driver.send(kind, to: item, in: owner, markSent: markSent)
+            if let button = step.button {
+              try button(markSent)
+            } else {
+              try driver.send(kind, to: item, in: owner, markSent: markSent)
+            }
             if requiresConfirmation {
               // markSent timestamps the attempt. Only a successful AXPress
               // return acknowledges dispatch, never the effect of the action.
@@ -719,6 +762,40 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
         message: progress + detail, sent: sent, completed: completed, total: count,
         interrupted: !lastWindow, acceptedCloseRequests: accepted, observedTermination: exited,
         focusReads: reads)
+    }
+  }
+
+  // AXWindows and the next window's close button may be temporarily
+  // unavailable while the previous, verified close is settling. Never wait
+  // out a modal sheet, changed target, permission error or user takeover.
+  private func inspectNextClose<T>(
+    within ms: Double, check: () throws -> Void, read: () throws -> T
+  ) async throws -> T {
+    let deadline = min(created + 30_000, Latency.now() + min(ms, 360))
+    var retries = 0
+    while true {
+      try Task.checkCancellation()
+      if retries > 0 {
+        try check()
+        guard Latency.now() < deadline else { throw WindowReadInProgress() }
+      }
+      let item: T
+      do {
+        item = try read()
+      } catch let transient as WindowReadInProgress {
+        try Task.checkCancellation()
+        try check()
+        let delay = 24 * (retries + 1)
+        guard retries < 4, Latency.now() + Double(delay) < deadline else { throw transient }
+        retries += 1
+        try await Task.sleep(for: .milliseconds(delay))
+        continue
+      }
+      if retries > 0 {
+        try check()
+        guard Latency.now() < deadline else { throw WindowReadInProgress() }
+      }
+      return item
     }
   }
 
@@ -1111,21 +1188,42 @@ private struct MacWindows: WindowDriver {
       }
     case .fullscreen: try set("AXFullScreen", true)
     case .zoom, .close, .closeAll:
-      let key = kind == .zoom ? "AXZoomButton" : "AXCloseButton"
-      let fields = try attributes(window, [key, "AXTitle", "AXModal"])
-      guard let button = element(fields[0]), belongs(button, to: owner),
-        (fields[1] as? String ?? "") == item.title, fields[2] as? Bool != true
-      else { throw Problem("窗口已变化或不支持这项操作。") }
-      let control = try attributes(button, ["AXRole", "AXSubrole", "AXEnabled", "AXWindow"])
-      guard control[0] as? String == "AXButton", (control[1] as? String ?? key) == key,
-        control[2] as? Bool == true, element(control[3]) == window
-      else { throw Problem("窗口按钮不可用，请检查是否有待处理的对话框。") }
+      let button = try prepareButton(kind, to: item, in: owner)
+      try button(markSent)
+    case .list, .activate: throw Problem("此操作无须发送窗口事件。")
+    }
+  }
+
+  func prepareButton(_ kind: WindowOperation, to item: ManagedWindow<ID>, in owner: WindowOwner)
+    throws -> WindowButtonPress
+  {
+    let window = item.id
+    guard [.zoom, .close, .closeAll].contains(kind), !item.restoreOnly,
+      AXIsProcessTrusted(), isCurrent(owner), belongs(window, to: owner)
+    else { throw Problem("权限或目标应用已变化。") }
+    let key = kind == .zoom ? "AXZoomButton" : "AXCloseButton"
+    var properties = [key, "AXTitle", "AXModal"]
+    if kind == .closeAll { properties.append("AXSheets") }
+    let fields = try attributes(window, properties)
+    if kind == .closeAll, let sheets = fields[3] as? NSArray, sheets.count > 0 {
+      throw Problem("应用正在等待确认，请手动处理对话框。")
+    }
+    guard let button = element(fields[0]), belongs(button, to: owner),
+      (fields[1] as? String ?? "") == item.title, fields[2] as? Bool != true
+    else { throw Problem("窗口已变化或不支持这项操作。") }
+    let control = try attributes(button, ["AXRole", "AXSubrole", "AXEnabled", "AXWindow"])
+    guard control[0] as? String == "AXButton", (control[1] as? String ?? key) == key,
+      control[2] as? Bool == true, element(control[3]) == window
+    else { throw Problem("窗口按钮不可用，请检查是否有待处理的对话框。") }
+    return { markSent in
+      guard AXIsProcessTrusted(), isCurrent(owner), belongs(window, to: owner),
+        belongs(button, to: owner)
+      else { throw Problem("权限或目标应用已变化。") }
       try Task.checkCancellation()
       try markSent()
       guard AXUIElementPerformAction(button, "AXPress" as CFString) == .success else {
         throw Problem("窗口操作未获确认，已停止且不会重复发送。")
       }
-    case .list, .activate: throw Problem("此操作无须发送窗口事件。")
     }
   }
 }

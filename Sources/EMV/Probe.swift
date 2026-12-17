@@ -39,9 +39,9 @@ import VoiceCore
       guard app == NSWorkspace.shared.frontmostApplication, TestUtility.calculator.matches(app)
       else { throw Problem("计算器已不在前台。") }
       print(try SpeechWire.encode(data))
-    case "--named-editor-check":
+    case "--named-editor-check", "--named-editor-cold":
       guard args.count == 1 else { throw Problem("此验证不接受额外参数。") }
-      try await WorkflowTrial.namedEditor()
+      try await WorkflowTrial.namedEditor(prewarm: args.first == "--named-editor-check")
     case "--configure-planner":
       let data = FileHandle.standardInput.readDataToEndOfFile()
       guard let input = try JSONSerialization.jsonObject(with: data) as? [String: String],

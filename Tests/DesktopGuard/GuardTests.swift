@@ -980,7 +980,7 @@ private final class Checks {
     }.value
   }
 
-  func partialKeypad() throws {
+  func partialKeypad() async throws {
     let bundle = "com.apple.calculator"
     let location = URL(fileURLWithPath: "/System/Applications/Calculator.app")
     func sample() -> (Fixture, AXUIElement, [AXUIElement], AXUIElement, AXUIElement) {
@@ -1018,6 +1018,178 @@ private final class Checks {
       }
       return try Desktop.execute(.click(id), scene, point: .zero)
     }
+    // Start with the previous result visible, without ever reading its value.
+    let phrase = "点击数字七，然后点击加号，再点击数字五，再点击等号"
+    func activate(
+      gap: Int = 7, error: String? = nil, switched: Bool = true,
+      before: ((Fixture, AXUIElement, [AXUIElement]) -> Void)? = nil
+    ) -> (Fixture, AXUIElement, [AXUIElement], Scene) {
+      let (f, pad, keys, _, _) = sample()
+      f.hit = keys[7]
+      let previous = AXUIElement("Last Expression", role: "AXScrollArea")
+      previous["AXIdentifier"] = "StandardResultView" as NSString
+      pad["AXChildren"] = ([previous] + (pad["AXChildren"] as! [AXUIElement])) as NSArray
+      let field = error ?? "AXTitle"
+      let old = keys[gap][field]
+      keys[gap][field] = error == nil ? nil : f.errorField
+      before?(f, pad, keys)
+      var context = f.scene
+      context.bundle = bundle
+      let first = Desktop.scan(
+        context, activatedCalculator: switched ? NSRunningApplication() : nil)
+      keys[gap][field] = old
+      return (f, pad, keys, first)
+    }
+    for (gap, field) in [(7, nil), (10, "AXTitle"), (5, "AXSubrole"), (11, "AXTitle")] {
+      let (f, _, keys, first) = activate(gap: gap, error: field)
+      do {
+        _ = try ExplicitSequence.parse(phrase, bundle: bundle, in: first.targets)
+        fatalError("expected the initial missing-key failure")
+      } catch let reason as Problem {
+        check(reason.localizedDescription.contains("请确认计算器中每个按键"), "original failure \(gap)")
+      }
+      guard let fresh = await Desktop.calculatorAfterActivation(phrase, in: first),
+        let plan = try ExplicitSequence.parse(phrase, bundle: bundle, in: fresh.targets)
+      else { fatalError("expected one successful read for gap \(gap)") }
+      check(f.events.isEmpty && f.controlScans == 2, "one extra read, zero input \(gap)")
+      check(fresh.calculatorRead == nil && fresh.missingSubroles.count == 2, "proof expires")
+      let repeated = await Desktop.calculatorAfterActivation(phrase, in: fresh)
+      check(repeated == nil && f.controlScans == 2, "no recursive recovery")
+      try plan.preflight(in: fresh.targets, checked: fresh.checkedStates)
+      for (index, expected) in [7, 10, 5, 11].enumerated() {
+        f.hit = keys[expected]
+        let current = index == 0 ? fresh : Desktop.scan(fresh)
+        check(current.calculatorLock != nil, "preserve the board between presses")
+        try plan.validateTransition(
+          at: index, initial: fresh.targets, initialChecked: fresh.checkedStates,
+          current: current.targets, checked: current.checkedStates
+        ) { fresh.refs[$0] == current.refs[$1] }
+        guard let action = try plan.action(at: index, in: current.targets, checked: [:]) else {
+          fatalError("missing bound step")
+        }
+        try TargetCheck.verify(
+          Step(action), text: plan.steps[index].command, targets: current.targets)
+        let result = try Desktop.execute(action, current, point: .zero)
+        check(result.route == "AXPress", "press only")
+      }
+      check(
+        f.events == ["AXPress:7", "AXPress:Add", "AXPress:5", "AXPress:Equals"],
+        "each mock press exactly once after recovery \(gap)")
+    }
+    for words in [
+      "点击数字七", "点击七，然后点击加号", "点击数字七，然后点击保存", "点击数字七，然后点击提交",
+      "点击数字七，然后点击数字7", "点击「数字七」，再点击加号", "点击数字七，然后勾选加号",
+      "点击数字七，然后点击加号链接", "不要点击数字七，然后点击加号", "点击数字七，或者点击加号",
+      "点击数字七，然后点击等号，再点击等于号", "点击数字七，然后点击不认识的键",
+    ] {
+      let (f, _, _, first) = activate()
+      let result = await Desktop.calculatorAfterActivation(words, in: first)
+      check(result == nil && f.controlScans == 1 && f.events.isEmpty, "no read \(words)")
+    }
+    for mode in 0...12 {
+      let (f, _, keys, first) = activate(gap: mode == 1 ? 3 : 7, switched: mode != 0) {
+        f, pad, keys in
+        switch mode {
+        case 2: keys[7]["AXEnabled"] = kCFBooleanFalse
+        case 3: keys[7]["AXProtectedContent"] = kCFBooleanTrue
+        case 4: keys[7]["AXRole"] = "AXLink" as NSString
+        case 5: keys[12]["AXTitle"] = "等号" as NSString
+        case 6: keys[12]["AXTitle"] = "数字七" as NSString
+        case 7: f.fieldError = .apiDisabled
+        case 8: pad["AXChildren"] = (keys + [keys[7]]) as NSArray
+        case 9:
+          keys[12]["AXTitle"] = "等号" as NSString
+          keys[12]["AXSubrole"] = f.errorField
+        case 10: keys[7]["AXTitle"] = NSNumber(value: 7)
+        case 11: f.frontLocation = URL(fileURLWithPath: "/tmp/Calculator.app")
+        case 12: f.secure = true
+        default: break
+        }
+      }
+      keys[7]["AXEnabled"] = kCFBooleanTrue
+      keys[7]["AXProtectedContent"] = nil
+      keys[7]["AXRole"] = "AXButton" as NSString
+      keys[12]["AXTitle"] = "Delete" as NSString
+      keys[12]["AXSubrole"] = nil
+      f.frontLocation = location
+      f.secure = false
+      f.fieldError = .cannotComplete
+      let result = await Desktop.calculatorAfterActivation(phrase, in: first)
+      check(result == nil && f.controlScans == 1 && f.events.isEmpty, "initial veto \(mode)")
+    }
+    for mode in 0...31 {
+      let (f, pad, keys, first) = activate()
+      var scene = first
+      var layout = pad["AXChildren"] as! [AXUIElement]
+      switch mode {
+      case 0: f.front = false
+      case 1: f.trusted = false
+      case 2: f.secure = true
+      case 3: f.ended = true
+      case 4: f.instance += 1
+      case 5: f.frontBundle = "site"
+      case 6: f.frontLocation = URL(fileURLWithPath: "/tmp/Calculator.app")
+      case 7: f.root["AXFocusedWindow"] = f.a
+      case 8: f.b["AXTitle"] = "changed" as NSString
+      case 9: f.b["AXSheets"] = [f.sheet] as NSArray
+      case 10: scene.captured -= 250
+      case 11: scene.cost = 230
+      case 12: layout.swapAt(5, 6)
+      case 13: layout[9] = AXUIElement("7", role: "AXButton")
+      case 14: keys[7]["AXTitle"] = nil
+      case 15: keys[7]["AXEnabled"] = kCFBooleanFalse
+      case 16: keys[7]["AXHidden"] = kCFBooleanTrue
+      case 17: keys[7]["AXPosition"] = NSValue(point: CGPoint(x: 20, y: 30))
+      case 18: keys[10]["AXTitle"] = "加" as NSString
+      case 19: keys[12]["AXTitle"] = "等号" as NSString
+      case 20: keys[1]["AXTitle"] = "X" as NSString
+      case 21: layout[1]["AXIdentifier"] = "Other" as NSString
+      case 22: keys[11].actions = []
+      case 23: f.hit = keys[6]
+      case 24: f.inspectHit = { f.instance += 1 }
+      case 25: f.inspectActions = { f.trusted = false }
+      case 26: keys[11]["AXWindow"] = f.a
+      case 27: keys[11].pid = 1
+      case 28: keys[11]["AXTopLevelUIElement"] = f.a
+      case 29: f.inspectHit = { keys[10]["AXTitle"] = "加" as NSString }
+      case 30: f.inspectHit = { keys[7]["AXEnabled"] = kCFBooleanFalse }
+      case 31: f.inspectHit = { pad["AXRole"] = "AXToolbar" as NSString }
+      default: fatalError("unknown test")
+      }
+      pad["AXChildren"] = layout as NSArray
+      let result = await Desktop.calculatorAfterActivation(phrase, in: scene)
+      check(result == nil && f.events.isEmpty, "recovery rejected \(mode)")
+      check(f.controlScans == (mode < 14 ? 1 : 2), "bounded reads \(mode)")
+    }
+    for mode in 0...4 {
+      let (f, pad, keys, first) = activate()
+      let toolbar = (f.b["AXChildren"] as! [AXUIElement])[1]
+      for tool in toolbar["AXChildren"] as! [AXUIElement] { tool["AXSubrole"] = nil }
+      guard let fresh = await Desktop.calculatorAfterActivation(phrase, in: first),
+        fresh.scanComplete, let key = fresh.targets.first(where: { $0.name == "7" })
+      else { fatalError("expected a complete tree after recovery") }
+      switch mode {
+      case 0: keys[7].actions = []
+      case 1: f.inspectActions = { f.instance += 1 }
+      case 2:
+        let other = AXUIElement("CalculatorKeypadView", role: "AXGroup")
+        other["AXChildren"] = pad["AXChildren"]
+        f.b["AXChildren"] = [other, toolbar] as NSArray
+      case 3: f.hit = keys[10]
+      case 4: f.pressResult = .cannotComplete
+      default: fatalError("unknown test")
+      }
+      let current = Desktop.scan(fresh)
+      try blocked("strict dispatch after recovery \(mode)", mode == 4 ? ["AXPress:7"] : []) {
+        try Desktop.execute(.click(key.id), current, point: .zero)
+      }
+    }
+    await Task {
+      let (f, _, _, first) = activate()
+      f.inspectActions = { withUnsafeCurrentTask { $0?.cancel() } }
+      let cancelled = await Desktop.calculatorAfterActivation(phrase, in: first)
+      self.check(cancelled == nil && f.events.isEmpty && f.controlScans == 2, "cancel before press")
+    }.value
     // Replay the hardware trace shape. The two failed subroles are
     // deliberately outside the keypad in this simulation.
     for status in [AXError.cannotComplete, .failure] {
@@ -1266,7 +1438,7 @@ private enum GuardTests {
     try cases.unnamedNumbers()
     try await cases.activationNumbers()
     try cases.calculatorMetadata()
-    try cases.partialKeypad()
+    try await cases.partialKeypad()
     try await cases.cancellation()
     print("PASS \(cases.count) desktop guard checks using simulated macOS interfaces only")
   }

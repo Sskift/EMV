@@ -35,6 +35,12 @@ import VoiceCore
     panel = w
     controller.mainWindow = w
     if !CommandLine.arguments.contains("--menu-only") { show() }
+    // Let the dashboard launch and shortcuts register before allocating
+    // the hidden response view. Skip an already active utterance.
+    Task { @MainActor [weak self] in
+      await Task.yield()
+      self?.controller.prepareIdleReply()
+    }
   }
   /// A regular app needs the standard responder-chain Edit menu, including
   /// paste for secure settings fields. Panel commands do not become key.
@@ -191,7 +197,7 @@ import VoiceCore
           ? .regular
           : (CommandLine.arguments[1].hasPrefix("--native-replay")
             || CommandLine.arguments[1] == "--native-dry"
-            || CommandLine.arguments[1] == "--named-editor-check"
+            || ["--named-editor-check", "--named-editor-cold"].contains(CommandLine.arguments[1])
             || WorkflowTrial.Mode(rawValue: CommandLine.arguments[1]) != nil
             ? .accessory : .prohibited))
       application.run()

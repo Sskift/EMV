@@ -64,6 +64,7 @@ import VoiceCore
       guard AXIsProcessTrusted(), controller.canDrive else { throw Problem("请先在应用中启用桌面控制。") }
     }
     let desktop = mode.edits || mode.switches
+    if mode != .classify { controller.prepareIdleReply() }
     if desktop { controller.observeDesktop() }
     defer { if desktop { controller.stopObservingDesktop() } }
     if mode.edits { editor = try await EditorDocument.open() }
@@ -368,7 +369,9 @@ extension EditorDocument {
     else { throw Problem("目标与本轮临时文档不符，停止验证。") }
   }
 
-  fileprivate func test(_ control: Control, startingFrom utility: NSRunningApplication) async throws
+  fileprivate func test(
+    _ control: Control, startingFrom utility: NSRunningApplication, prewarmMS: Double?
+  ) async throws
   {
     let id = file.deletingPathExtension().lastPathComponent
     let goals: [(Shortcut, String)] = [(.selectAll, "全选"), (.bottom, "跳到文档末尾"), (.top, "跳到文档开头")]
@@ -395,7 +398,9 @@ extension EditorDocument {
       var row: [String: Any] = [
         "index": i, "prepare": warm, "reused": m.usedWindowRead, "lead_ms": lead,
         "document_length": count, "before_location": before.location,
-        "before_length": before.length,
+        "before_length": before.length, "milestones_ms": control.trialMilestones,
+        "panel_enabled": control.showReplyPanel, "prewarmed": prewarmMS != nil,
+        "panel_setup_ms": i == 0 ? prewarmMS ?? 0 : 0,
       ]
       if let reads = control.trialFocusReads {
         row["focus_reads"] = [
@@ -405,13 +410,13 @@ extension EditorDocument {
         ]
       }
       var ok = false
-      if let front = m.dispatched, let target = m.afterSwitch, m.switched,
-        !control.problem, target >= front
-      {
+      if let front = m.dispatched, let target = m.afterSwitch, m.switched, target >= front {
         row["final_to_switch_ms"] = front
         row["final_to_key_ms"] = target
         for _ in 0..<50 {
-          let after = try range()
+          // Retain the receipt even if AX stops returning a selection.
+          // A receipt alone does not establish an effect.
+          guard !control.problem, let after = try? range() else { break }
           row["after_location"] = after.location
           row["after_length"] = after.length
           if accepts(after, for: key),
@@ -436,7 +441,7 @@ extension EditorDocument {
 }
 
 extension WorkflowTrial {
-  static func namedEditor() async throws {
+  static func namedEditor(prewarm: Bool) async throws {
     let control = Control()
     guard AXIsProcessTrusted(), control.canDrive else { throw Problem("请先允许 EMV 控制桌面。") }
     // Probe.run bypasses AppDelegate. Keep the same workspace subscription
@@ -449,8 +454,9 @@ extension WorkflowTrial {
     else {
       throw Problem("请先打开一份系统计算器。")
     }
+    let setup = prewarm ? control.prepareIdleReply() : nil
     let doc = try await EditorDocument.open()
     defer { control.stop(silent: true) }
-    try await doc.test(control, startingFrom: calc)
+    try await doc.test(control, startingFrom: calc, prewarmMS: setup)
   }
 }

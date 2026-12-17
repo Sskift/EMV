@@ -132,6 +132,55 @@ class NamedTests(unittest.TestCase):
                                   final_to_range_ms=20))
             prior = goal
 
+    def traced(self):
+        return [dict(r, panel_enabled=True, prewarmed=True, panel_setup_ms=125 if i == 0 else 0,
+                     milestones_ms=dict(zip(named.STAGES, [1, 2, 3, 6, 7.5, 8, 8.5, 9, 10])),
+                     focus_reads=dict(front=1, focus=1, both=1, snapshots=1, transient=0,
+                                      main_only=0, missing=0))
+                for i, r in enumerate(self.rows)]
+
+    def test_complete_ordered_milestones(self):
+        rows = self.traced()
+        named.verify(rows)
+        named.verify([dict(r, prewarmed=False, panel_enabled=False, panel_setup_ms=0) for r in rows])
+        data = rows[0]["milestones_ms"]
+        for k, v in (("feedback", 6.25), ("lookup", False), ("focused", 6.9),
+                     ("preflight", 7.1), ("dispatch", 12.5), ("dispatch", float("nan")),
+                     ("dispatch", float("inf")), ("raw_label", "text"), ("proof", -0.1)):
+            with self.subTest(field=k), self.assertRaises(ValueError):
+                named.verify([dict(rows[0], milestones_ms={**data, k: v}), *rows[1:]])
+        for i, k, v in ((0, "panel_enabled", False), (0, "prewarmed", 1), (1, "prewarmed", False),
+                        (1, "panel_setup_ms", 1), (0, "panel_setup_ms", 0), (0, "milestones_ms", [])):
+            with self.subTest(index=i, field=k), self.assertRaises(ValueError):
+                named.verify([*rows[:i], {**rows[i], k: v}, *rows[i+1:]])
+        for field in (*named.TRACE_FIELDS, "focus_reads"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                named.verify([{k: v for k, v in rows[0].items() if k != field}, *rows[1:]])
+        with self.assertRaises(ValueError):
+            named.verify([self.rows[0], *rows[1:]])
+
+    def test_partial_milestones_do_not_manufacture_success(self):
+        row = self.traced()[0]
+        keys = named.TRACE_FIELDS | named.STOP_FIELDS | {"focus_reads"}
+        fail = {**{k: v for k, v in row.items() if k in keys}, "verified": False, "stage": "key"}
+        for i in range(len(named.STAGES) + 1):
+            trail = {k: row["milestones_ms"][k] for k in named.STAGES[:i]}
+            good = dict(fail, stage="window" if i < 5 else "key", milestones_ms=trail)
+            named.verify([good], allow_stops=True)
+            with self.assertRaises(ValueError):
+                named.verify([dict(good, stage="key" if i < 5 else "window")], allow_stops=True)
+        for bad in (dict(fail, milestones_ms={"selected": 2}), dict(fail, stage="range"),
+                    dict(fail, focus_reads={**row["focus_reads"], "front": 0, "both": 0})):
+            with self.assertRaises(ValueError):
+                named.verify([bad], allow_stops=True)
+        missed = dict(fail, stage="range", final_to_switch_ms=7, final_to_key_ms=12)
+        named.verify([missed], allow_stops=True)
+        named.verify([dict(missed, after_location=0, after_length=0)], allow_stops=True)
+        for extra in ({"after_length": 0}, {"after_location": 0, "after_length": audit.N},
+                      {"after_location": audit.N, "after_length": 1}, {"final_to_range_ms": 14}):
+            with self.assertRaises(ValueError):
+                named.verify([{**missed, **extra}], allow_stops=True)
+
     def test_include_cache_misses_and_pair_by_goal(self):
         self.rows[1]["reused"] = False
         result = io.StringIO()
