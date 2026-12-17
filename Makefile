@@ -101,6 +101,8 @@ test-desktop-results:
 	python3 -B scripts/named_editor_report.py docs/data/desktop-06/named-067/*.ndjson
 	python3 -B scripts/named_editor_report.py --all-attempts docs/data/desktop-06/named-067*/*.ndjson
 	python3 -B scripts/prefetch_report.py
+	python3 -B scripts/panel_report.py
+	python3 -B scripts/window_receipts.py
 
 .PHONY: test-window-text
 test-window-text:
@@ -120,6 +122,9 @@ test-perception:
 	python3 -B Tests/Perception/Video/Stream/review.py --context Tests/Perception/Video/Stream/context.csv
 	python3 -B Tests/Perception/Video/Stream/review.py --probe --context Tests/Perception/Video/Stream/probe-context.csv
 	python3 -I Tests/Perception/MCP/transport.py --summary Tests/Perception/MCP/stdio-samples.csv
+	python3 -I Tests/Perception/MCP/queue_delay.py --summary Tests/Perception/MCP/queue-samples.csv
+	python3 -I Tests/Perception/MCP/queue_delay.py --summary Tests/Perception/MCP/queue-repeat.csv
+	python3 -I Tests/Perception/MCP/test_queue.py
 	python3 -B Tests/Perception/ScreenSpot/test_score.py
 	python3 -B Tests/Perception/ScreenSpot/score.py Tests/Perception/ScreenSpot/measurements.csv
 	python3 -B Tests/Perception/Screen2AX/ambiguity.py
@@ -144,4 +149,5 @@ replay-perception: test-perception
 ifdef SKFIY_NEXT
 	bash Tests/Perception/MCP/check-cache.sh "$(SKFIY_NEXT)"
 	bash Tests/Perception/MCP/check-transport.sh "$(SKFIY_NEXT)"
+	bash Tests/Perception/MCP/check-transport.sh "$(SKFIY_NEXT)" --queue
 endif

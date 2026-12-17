@@ -1,0 +1,5 @@
+batch,default_target,first,verified_after_first,verified_after_new_request,confirm_inclusive_ms,second_confirm_inclusive_ms
+01,EMVSurface,archive,2,0,5382,
+02,EMVPair,sun,1,1,4681,3826
+03,EMVPair,archive,2,0,4549,
+04,EMVSurface,sun,2,0,3659,

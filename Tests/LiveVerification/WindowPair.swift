@@ -1,22 +1,36 @@
 import AppKit
 
-/// Disposable target process. It has no EMV dependency, client, permissions,
-/// file access, event injection, network or access to other applications.
+/// Disposable target process. No EMV dependency, permissions, event injection,
+/// network or access to other applications. Only the optional receipts build
+/// creates a private, write-only log of this process's own close callbacks.
 /// Each window has one icon button with no accessibility label, on purpose.
 @main @MainActor final class WindowPair: NSObject, NSApplicationDelegate {
   private var windows = [NSWindow]()
   private var counts = [0, 0]
   private var receipts = [NSTextField]()
 
+  #if PAIR_RECEIPTS
+    private let journal = PairJournal { NSApp.terminate(nil) }
+  #endif
+
   static func main() {
     let app = NSApplication.shared
     let delegate = WindowPair()
+    #if PAIR_RECEIPTS
+      guard delegate.journal != nil else { exit(EXIT_FAILURE) }
+    #endif
     app.delegate = delegate
     app.setActivationPolicy(.regular)
     withExtendedLifetime(delegate) { app.run() }
   }
 
-  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    #if PAIR_RECEIPTS
+      false
+    #else
+      true
+    #endif
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     for (index, name) in ["晴天", "晴天归档"].enumerated() {
@@ -40,6 +54,9 @@ import AppKit
       button.frame = NSRect(x: 24, y: 26, width: 64, height: 50)
       button.tag = index
       window.contentView?.addSubview(button)
+      #if PAIR_RECEIPTS
+        journal?.watch(window, index: index)
+      #endif
       windows.append(window)
       receipts.append(receipt)
       window.center()

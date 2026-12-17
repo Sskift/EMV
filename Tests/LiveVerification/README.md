@@ -132,7 +132,7 @@ open -n -g -W --stdout "$run_dir/keypad.ndjson" --stderr "$run_dir/keypad.err" \
 
 ### 两个相似窗口与没有标题的按钮
 
-[临时测试程序](WindowPair.swift)与 EMV 是独立进程，使用两个真实的 AppKit 窗口。每个窗口只放一个图标按钮，故意省略可访问名称，用于验证找不到标签时的行为。它不请求权限，不访问其他应用。关闭窗口后丢弃所有结果。
+[临时测试程序](WindowPair.swift)与 EMV 是独立进程，使用两个真实的 AppKit 窗口。每个窗口只放一个图标按钮，故意省略可访问名称，用于验证找不到标签时的行为。它不请求权限，不访问其他应用。默认版本关闭窗口后丢弃所有结果。
 
 ```sh
 pair="$(bash Tests/LiveVerification/build-window-pair.sh)" && open "$pair"
@@ -175,3 +175,47 @@ swiftc -parse-as-library -O -D EMV_OBSERVER -I .build/release/Modules \
 ```sh
 python3 -B scripts/front_report.py docs/data/desktop-06/front-066-followup --controller 20 21 22
 ```
+
+### 0.6.8 的浮窗准备与真实动作对照
+
+[第 40–51 批记录](../../docs/data/desktop-06/named-068)使用提前确定的 [order.csv](../../docs/data/desktop-06/named-068/order.csv)。重复测试请另存新数据，切勿把新测量混入归档。两种条件均开启屏幕回答浮窗、桌面控制和边听边规划，关闭共享推理上下文，并保持相同窗口数。每批需要系统计算器、常驻 EMV 和文本编辑的独立测试文档，临时占用前台。两个开关只控制临时诊断进程的第一次回答框创建方式，均不接收外部指令或文件。
+
+- `--named-editor-cold` 等到首条指令需要显示时才准备浮窗。
+- `--named-editor-check` 在创建临时文档前执行一次与常驻入口相同的空闲准备，记录在首条的 `panel_setup_ms`。若关闭浮窗，`prewarmed` 应为假。
+- 每批结束，确认文档为此批新建、内容保持不变后将其关闭，再执行下一批。不要关闭未知窗口。记录所有停止与缺失，不得只保留成功批次。
+- 定稿后的 `milestones_ms` 从同一起点计时。`feedback` 和 `preflight` 夹住意图反馈调用，`focused` 在收到同时核实前台和焦点的结果后记录，`dispatch` 在进入分派前记录。实际系统调用用 `final_to_switch_ms` 和 `final_to_key_ms`。派发后的 `final_to_range_ms` 要求选区实际变化且符合预定目标。
+- 每次启动和终止辅助观察进程的办法同上。在采样不足时先核对相邻事件。第 49 批的一段只有 78.64 毫秒，使用 `--allow-short` 后允许该段不计分。相邻事件超过 85 毫秒而没有有效读数时检查仍会失败。
+
+以下命令不占用桌面前台或读取任何屏幕图像。前两条仅检查已存记录。最后一条重新测量隐藏状态下的布局，用 20 个短进程输出分组、预处理时间、两次创建及布局的累计耗时，单位为毫秒。
+
+```sh
+python3 -B scripts/panel_report.py
+python3 -B scripts/front_report.py docs/data/desktop-06/front-068 --allow-short 40 41 42 43 44 45 46 47 48 49 50 51
+bash Tests/LiveVerification/hidden-panel.sh
+```
+
+### 对照两扇普通窗口实际关闭的时刻
+
+默认的 `EMVPair` 会在最后一扇窗关闭时立即退出。要让 EMV 在目标进程消失前读回窗口列表，可用可选的延迟退出版本。只运行一份测试程序，先核对目标为「晴天」和「晴天归档」，再在 EMV 主面板提交「现在把我的 EMVPair 窗口都关掉。」。第一次取消，确认两扇窗仍在，第二次再提交并确认。只对这个专用程序操作。
+
+```bash
+pair="$(bash Tests/LiveVerification/build-window-pair.sh --receipts)"
+log="$(dirname "$pair").receipts/events.csv"
+open "$pair"
+# 通过 EMV 完成以上两轮试验后，再查看该测试程序自己的回执
+cat "$log"
+```
+
+`--receipts` 为每次构建绑定一个新目录。这个测试程序没有路径参数，只记录自身窗口的关闭回调。每行依次是事件、已触发回调的不同窗口数、相对启动的微秒数，事件为 `start`、`sun`、`archive`、`grace_end`。第二个回调发生后至少等 3 秒再请求退出。回调只说明窗口即将关闭。还须核实 EMV 读回窗口集合、进程状态及是否中途追加了另一条指令。原回执目录已存在时程序拒绝启动，重测需重新构建。
+
+### 验证目标编辑器有没有真正选中文字
+
+用 `bash Tests/LiveVerification/build-selection-targets.sh` 构建两份本机测试程序。它们共享同一份 Swift 代码。一次打开一份，检查没有同名程序。在 EMV 主面板输入「在 EMVEditBare 里点击核验输入框」，另一组改用 EMVEditMenu。确认面板默认目标是刚打开的测试程序，输入框为空并且获得焦点，然后逐条输入下表内容。
+
+| 指令 | 目标编辑器的预期读数 |
+|---|---|
+| 输入 EMV ready | `utf16 9   range 9 0` |
+| 全选 | 正确选中时为 `utf16 9   range 0 9`。无全选菜单时 0.6.8 的快捷键可能保持原状态 |
+| 输入 OK | 已选中时结果为 `OK`。未选中且光标在末尾时为 `EMV readyOK` |
+
+测试程序只显示自身文本框的 UTF-16 长度、选区起点、选区长度。没有键盘监听、读取其他程序、文件记录或网络请求。第二次输入只用于这些可随时丢弃的测试程序。真实编辑器没有确认选区时应停止。对照结果在 [0.6.8 记录](../../docs/desktop-068.md#发出快捷键与确认选区) 中。

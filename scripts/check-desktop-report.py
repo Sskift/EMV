@@ -8,7 +8,41 @@ from collections import Counter
 import desktop_report as audit
 import front_report as front
 import named_editor_report as named
+import panel_report as panel
 import prefetch_report as prefetch
+import window_receipts as receipt
+
+
+class TargetReceipts(unittest.TestCase):
+    def test_pair_callbacks_are_not_approvals(self):
+        observations = receipt.pairs()
+        self.assertEqual([x[1] for x in observations], [2, 1, 2, 2])
+        self.assertEqual([x[2] for x in observations], [96848, 30338401, 74641, 139516])
+        self.assertEqual(receipt.diagnostic(), 6)
+        log = b"start,0,0\nsun,1,6\narchive,2,11\ngrace_end,2,3000011\n"
+        self.assertEqual(receipt.journal(log, "sun"), (5, 3000000))
+        with self.assertRaises(ValueError):
+            receipt.journal(log, "archive")
+        for bad in (log[:-1], log + b"\n", log + log, log.replace(b"sun", b"archive"),
+                    log.replace(b",1,", b",2,"), log.replace(b"6\n", b"16\n"),
+                    log.replace(b"3000011", b"3000010"), log.replace(b",11", b",=11"),
+                    log.replace(b"grace_end", b"exit"), log.replace(b",6", b",6,ignored")):
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                receipt.journal(bad, "sun")
+
+    def test_reissuing_never_counts_as_first_attempt(self):
+        rows = audit.read("desktop-06/dashboard-068.csv")
+        observed = receipt.dashboard(rows)
+        self.assertEqual(observed["switch"].count(None), 2)
+        self.assertEqual(observed["front"], [(0, 77, 282), (0, 98, 228)])
+        self.assertEqual(len(observed["document"]), 4)
+        for index, key, value in [(0, "first_ms", "100"), (12, "last_ms", "102"),
+                                  (7, "switch_ms", "180"), (1, "observed", "fourteen"),
+                                  (6, "switch_ms", ""), (1, "last_ms", "77")]:
+            copy = [row.copy() for row in rows]
+            copy[index][key] = value
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                receipt.dashboard(copy)
 
 
 class EditorTests(unittest.TestCase):
@@ -180,6 +214,45 @@ class NamedTests(unittest.TestCase):
                       {"after_location": audit.N, "after_length": 1}, {"final_to_range_ms": 14}):
             with self.assertRaises(ValueError):
                 named.verify([{**missed, **extra}], allow_stops=True)
+
+    def test_prewarm_evidence_and_denominators(self):
+        runs = panel.read_runs()
+        self.assertEqual(len(runs), 12)
+        groups = panel.groups(runs)
+        self.assertEqual([len(rows) for rows in groups.values()], [6, 6, 24, 36])
+        self.assertEqual(sum(r["reused"] for r in groups["draft"]), 34)
+        self.assertTrue(all(r["verified"] for rows in groups.values() for r in rows))
+        pairs = panel.paired(runs)
+        self.assertEqual([len(items) for items in pairs.values()], [6, 12, 18])
+        drafts = panel.same_goal(runs)
+        self.assertEqual(len(drafts), 24)
+        self.assertTrue(all(a["index"] > 0 and not a["prepare"] and b["prepare"]
+                            and named.KEYS[a["index"]] == named.KEYS[b["index"]] for a, b in drafts))
+        self.assertEqual(panel.stats(a[named.TIMES[1]] - b[named.TIMES[1]] for a, b in drafts)[0],
+                         90.321)
+        first = pairs["first"]
+        self.assertTrue(all(not a["prewarmed"] and b["prewarmed"] for a, b in first))
+        self.assertEqual([sum(a[k] > b[k] for a, b in first) for k in named.TIMES], [3, 4, 4])
+        self.assertEqual(panel.stats(a[named.TIMES[1]] - b[named.TIMES[1]] for a, b in first)[0],
+                         30.761)
+        self.assertTrue(all(panel.split(a)["preflight"] > panel.split(b)["preflight"]
+                            for a, b in first))
+        self.assertEqual(panel.observation(runs),
+                         {"notify": (1451, 862, 862, 29, 29), "poll": (1452, 865, 596, 29, 0)})
+        for repeat in (False, True):
+            samples = panel.hidden(repeat)
+            self.assertEqual([len(g) for g in samples.values()], [10, 10])
+        for data, arm in ((runs[40], True), (runs[41], False), (self.rows, False)):
+            with self.assertRaises(ValueError):
+                panel.arm(data, arm)
+        late = list(runs[40])
+        late[1] = dict(late[1], lead_ms=1)
+        with self.assertRaises(ValueError):
+            panel.arm(late, False)
+        with self.assertRaises(ValueError):
+            panel.paired({n: runs[n] for n in runs if n != 40})
+        with self.assertRaises(ValueError):
+            panel.split(dict(runs[40][2], verified=False))
 
     def test_include_cache_misses_and_pair_by_goal(self):
         self.rows[1]["reused"] = False

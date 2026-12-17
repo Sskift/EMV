@@ -1,0 +1,128 @@
+99.55 read editor editor 1
+125.66 read editor editor 1
+151.48 read editor editor 1
+177.85 read editor editor 1
+202.61 read editor editor 1
+228.68 read editor editor 2
+254.74 read editor editor 2
+280.66 read editor editor 2
+306.62 read editor editor 2
+332.49 read editor editor 2
+358.42 read editor editor 2
+384.40 read editor editor 2
+410.34 read editor editor 2
+436.33 read editor editor 2
+462.31 read editor editor 2
+487.74 read editor editor 2
+513.66 read editor editor 2
+538.71 read editor editor 2
+563.77 read editor editor 2
+574.27 note calc
+590.44 read calc calc 2
+616.33 read calc calc 2
+642.35 read calc calc 2
+668.45 read calc calc 2
+693.86 read calc calc 2
+719.17 read calc calc 2
+745.08 read calc calc 2
+771.06 read calc calc 2
+792.45 note editor
+797.39 read editor editor 2
+822.97 read editor editor 2
+848.53 read editor editor 2
+874.53 read editor editor 2
+899.81 read editor editor 2
+925.73 read editor editor 2
+929.96 note calc
+952.24 read calc calc 2
+977.87 read calc calc 2
+1003.85 read calc calc 2
+1029.07 read calc calc 2
+1054.93 read calc calc 2
+1081.18 read calc calc 2
+1107.14 read calc calc 2
+1132.87 read calc calc 2
+1158.85 read calc calc 2
+1184.84 read calc calc 2
+1210.80 read calc calc 2
+1236.76 read calc calc 2
+1262.56 read calc calc 2
+1288.49 read calc calc 2
+1308.87 note editor
+1314.66 read editor editor 2
+1340.47 read editor editor 2
+1365.08 read editor editor 2
+1391.03 read editor editor 2
+1416.98 read editor editor 2
+1441.86 read editor editor 2
+1455.77 note calc
+1467.96 read calc calc 2
+1493.85 read calc calc 2
+1519.39 read calc calc 2
+1544.63 read calc calc 2
+1569.38 read calc calc 2
+1592.95 note editor
+1595.43 read editor editor 2
+1621.44 read editor editor 2
+1646.87 read editor editor 2
+1672.17 read editor editor 2
+1698.13 read editor editor 2
+1699.56 note calc
+1723.62 read calc calc 2
+1748.28 read calc calc 2
+1774.18 read calc calc 2
+1799.79 read calc calc 2
+1825.77 read calc calc 2
+1851.73 read calc calc 2
+1876.31 read calc calc 2
+1902.31 read calc calc 2
+1928.33 read calc calc 2
+1954.24 read calc calc 2
+1980.15 read calc calc 2
+2005.61 read calc calc 2
+2031.05 read calc calc 2
+2057.01 read calc calc 2
+2082.88 read calc calc 2
+2108.73 read calc calc 2
+2124.70 note editor
+2133.19 read editor editor 2
+2159.03 read editor editor 2
+2183.74 read editor editor 2
+2209.41 read editor editor 2
+2217.98 note calc
+2235.48 read calc calc 2
+2260.98 read calc calc 2
+2286.65 read calc calc 2
+2312.25 read calc calc 2
+2335.66 note editor
+2338.28 read editor editor 2
+2364.09 read editor editor 2
+2388.53 read editor editor 2
+2413.91 read editor editor 2
+2438.95 read editor editor 2
+2463.75 read editor editor 2
+2489.68 read editor editor 2
+2506.96 note calc
+2515.84 read calc calc 2
+2541.79 read calc calc 2
+2567.65 read calc calc 2
+2593.55 read calc calc 2
+2619.05 read calc calc 2
+2643.76 read calc calc 2
+2669.67 read calc calc 2
+2695.71 read calc calc 2
+2721.60 read calc calc 2
+2746.67 read calc calc 2
+2771.71 read calc calc 2
+2797.59 read calc calc 2
+2823.52 read calc calc 2
+2849.57 read calc calc 2
+2874.93 read calc calc 2
+2900.81 read calc calc 2
+2907.27 note editor
+2926.93 read editor editor 2
+2952.33 read editor editor 2
+2978.16 read editor editor 2
+3003.45 read editor editor 2
+3029.39 read editor editor 2
+3055.38 read editor editor 1

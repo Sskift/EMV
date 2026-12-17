@@ -31,6 +31,27 @@ private final class Fixture: ToolExecutor {
       let result = examples[label], arguments["screenshot"] as? Bool == false,
       arguments["ocr"] as? Bool == false
     else { return ToolResult(text: "Unknown synthetic fixture", isError: true) }
+    #if QUEUE_TEST
+      if let delay = arguments["fixture_ms"] as? Int {
+        guard label == "EMV-000", [48, 145, 205].contains(delay),
+          let cooperative = arguments["fixture_cancellable"] as? Bool
+        else { return ToolResult(text: "Bad synthetic read", isError: true) }
+        // A side channel marks admission to the synthetic executor. Do not
+        // infer the start of a read from when its client wrote a frame.
+        FileHandle.standardError.write(Data("reading\n".utf8))
+        if cooperative {
+          try? await Task.sleep(for: .milliseconds(delay))
+        } else {
+          // This work suspends the actor but cannot be interrupted mid-read.
+          await withCheckedContinuation { done in
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(delay)) {
+              done.resume()
+            }
+          }
+        }
+        FileHandle.standardError.write(Data((Task.isCancelled ? "cancelled\n" : "done\n").utf8))
+      }
+    #endif
     return result
   }
 }

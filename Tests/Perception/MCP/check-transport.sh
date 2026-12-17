@@ -35,5 +35,11 @@ if grep -h '^import ' "$tmp"/*.swift TransportFixture.swift | grep -v '^import F
   echo "Unexpected framework in the transport test" >&2
   exit 1
 fi
-swiftc -O -parse-as-library -warnings-as-errors "$tmp"/*.swift TransportFixture.swift -o "$tmp/fixture"
-python3 -I transport.py --fixture "$tmp/fixture" "$@"
+if [[ "${1:-}" == "--queue" ]]; then
+  shift
+  swiftc -D QUEUE_TEST -O -parse-as-library -warnings-as-errors "$tmp"/*.swift TransportFixture.swift -o "$tmp/fixture"
+  python3 -I queue_delay.py --fixture "$tmp/fixture" "$@"
+else
+  swiftc -O -parse-as-library -warnings-as-errors "$tmp"/*.swift TransportFixture.swift -o "$tmp/fixture"
+  python3 -I transport.py --fixture "$tmp/fixture" "$@"
+fi

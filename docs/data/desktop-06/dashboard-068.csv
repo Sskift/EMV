@@ -1,0 +1,15 @@
+trial,default_target,task,switch_ms,first_ms,last_ms,observed
+1,TextEdit,seven,74,,,attribute_stop
+2,Calculator,seven,,77,282,twelve
+3,Calculator,increase,66,145,145,one
+4,EMVSurface,eight,56,180,384,fourteen
+5,Calculator,reset,67,126,126,zero
+6,other,top,63,143,143,top
+7,TextEdit,seven,69,194,397,twelve
+8,Calculator,bottom,55,122,122,bottom
+9,TextEdit,eight,62,184,473,fourteen
+10,Calculator,top,62,152,152,top
+11,TextEdit,seven,80,202,487,twelve
+12,Calculator,bottom,78,152,152,bottom
+13,TextEdit,eight,71,,,identity_stop
+14,Calculator,eight,,98,228,fourteen
