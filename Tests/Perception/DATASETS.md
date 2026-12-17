@@ -1,0 +1,10 @@
+# Sources for the offline desktop experiments
+
+- [ScreenSpot-v2](https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/tree/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c), OS-Copilot. Desktop annotations from the [OS-Atlas project](https://osatlas.github.io/) and the [SeeClick evaluation convention](https://github.com/njucckevin/SeeClick/blob/0ef37ac4d7aaf37ba7b990e3e3c3ca77e1fb8f93/pretrain/screenspot_test.py#L64-L81).
+- [Screen2AX-Task](https://huggingface.co/datasets/macpaw-research/Screen2AX-Task/tree/e721f729d22db7e38d2a0359bce8fe77037d6ab0) and [Screen2AX-Tree](https://huggingface.co/datasets/macpaw-research/Screen2AX-Tree/tree/be62204c771ab82b40640252408d1e98102abf0c), MacPaw Research. First train shard of each dataset. Viktor Muryn, Marta Sumyk, Mariya Hirna, Sofiya Garkot and Maksym Shamrai (2025). [Screen2AX, Vision-Based Approach for Automatic macOS Accessibility Generation](https://arxiv.org/abs/2507.16704).
+- The dataset cards specify [Apache License 2.0](Apache-2.0.txt). The measurement tables, anonymous candidate centers, grouping metadata and suggestion logs contain derived records. EMV retained numeric reference boxes and indices, added anonymous image IDs, paired identical pixels where applicable and added new predictions and timing results. Original images, instructions, accessibility nodes and OCR output are not redistributed. The upstream authors did not produce these evaluations.
+- The video and hybrid fixtures are synthetic. The MCP fixtures compile selected files from a separate [SKFIY-NEXT checkout](https://github.com/Sskift/skfiy-next/tree/e2918e79da7e3e0a0bc2cbd4341940f28e7fe7df). See its [MIT license](MCP/SKFIY-LICENSE.txt).
+
+The [offline selector](Screen2AX/local_rank.py) uses a local [Qwen3-4B-Instruct-2507-4bit](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit/tree/50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b) checkpoint. Neither weights nor prompts containing source data are included.
+
+See the [experiment report](../../docs/grounding.md) for the two evaluation protocols and limitations. The public screenshot data does not grant permission to act on any live desktop.

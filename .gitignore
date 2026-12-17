@@ -12,6 +12,7 @@ dist/
 *.m4a
 *.trace
 *.jsonl
+!/Tests/Perception/Screen2AX/points.jsonl
 *.log
 
 __pycache__/

@@ -94,3 +94,33 @@ test-window-text:
 .PHONY: desktop-guard-test
 desktop-guard-test:
 	./scripts/check-desktop-guard.sh
+
+# Audit the stored traces without screen capture, desktop interaction or services.
+.PHONY: test-perception replay-perception
+test-perception:
+	python3 -B Tests/Perception/Video/report.py Tests/Perception/Video/measurements.csv
+	python3 -B Tests/Perception/Video/Stream/review.py Tests/Perception/Video/Stream/measurements.csv
+	python3 -B Tests/Perception/Video/Stream/review.py --probe Tests/Perception/Video/Stream/probe.csv
+	python3 -B Tests/Perception/Video/Stream/review.py --context Tests/Perception/Video/Stream/context.csv
+	python3 -B Tests/Perception/Video/Stream/review.py --probe --context Tests/Perception/Video/Stream/probe-context.csv
+	python3 -I Tests/Perception/MCP/transport.py --summary Tests/Perception/MCP/stdio-samples.csv
+	python3 -B Tests/Perception/ScreenSpot/test_score.py
+	python3 -B Tests/Perception/ScreenSpot/score.py Tests/Perception/ScreenSpot/measurements.csv
+	python3 -B Tests/Perception/Screen2AX/ambiguity.py
+	python3 -B Tests/Perception/Screen2AX/test_evaluate.py
+	python3 -B Tests/Perception/Screen2AX/evaluate.py Tests/Perception/Screen2AX/measurements.csv
+	python3 -B Tests/Perception/Screen2AX/test_rank.py
+	python3 -B Tests/Perception/Screen2AX/rank_report.py Tests/Perception/Screen2AX/basic.csv Tests/Perception/Screen2AX/linked.csv
+	python3 -B Tests/Perception/Screen2AX/test_lead.py
+	python3 -B Tests/Perception/Screen2AX/lead.py --arm tree_fast --arm linked_fast
+	python3 -B Tests/Perception/Hybrid/test_report.py
+	python3 -B Tests/Perception/Hybrid/report.py Tests/Perception/Hybrid/measurements.csv
+
+# Only synthetic windows and stubs. Upstream SKFIY-NEXT checkout is optional.
+replay-perception: test-perception
+	bash Tests/Perception/MCP/check-signal.sh
+	bash Tests/Perception/Hybrid/run.sh
+ifdef SKFIY_NEXT
+	bash Tests/Perception/MCP/check-cache.sh "$(SKFIY_NEXT)"
+	bash Tests/Perception/MCP/check-transport.sh "$(SKFIY_NEXT)"
+endif
