@@ -22,7 +22,7 @@ def decisions(paths):
             yield from reader
 
 
-def audit(data, pages, gold, arms):
+def audit(data, pages, gold, arms, shortlist=None):
     used = set()
     frames = {}
     stats = defaultdict(list)
@@ -40,20 +40,28 @@ def audit(data, pages, gold, arms):
         sources = arms[arm]
         n, pref, tokens, elapsed, first = [int(row[k]) for k in
                                             ("count", "prefill_ns", "tokens", "decision_ns", "first_ns")]
-        require(n == sum(len(screen[s]) for s in sources), tag)
+        if shortlist is None:
+            require(n == sum(len(screen[s]) for s in sources), tag)
+            require(frames.setdefault((arm, idx), (n, pref, tokens)) == (n, pref, tokens), tag)
+        else:
+            # Shortlisting uses the query itself, so the prefix is per task.
+            require(tag in shortlist and n == len(shortlist[tag]), tag)
+            frames[arm, task] = n, pref, tokens
         require(tokens > 0 and pref > 0 and elapsed >= first > 0, tag)
-        require(frames.setdefault((arm, idx), (n, pref, tokens)) == (n, pref, tokens), tag)
         score, margin = float(row["score"]), float(row["margin"])
         require(0 <= margin <= score <= 1 and score - margin <= 1 - score + 1e-6, tag)
         kind = row["decision"]
         require(kind in ("pick", "invalid", "abstain"), tag)
         rect = {k: float(item[k]) for k in ("x1", "x2", "y1", "y2")}
-        covered = any(inside(p, rect) for s in sources for p in screen[s])
+        points = ((p for s in sources for p in screen[s]) if shortlist is None else
+                  (screen[s][j] for s, j in shortlist[tag]))
+        covered = any(inside(p, rect) for p in points)
         sub = ("source", "ordinal", "x", "y")
         coord = None
         if kind == "pick":
             source, ordinal = row["source"], int(row["ordinal"])
             require(source in sources and 0 <= ordinal < len(screen[source]), tag)
+            require(shortlist is None or (source, ordinal) in shortlist[tag], tag)
             coord = [float(row["x"]), float(row["y"])]
             require(coord == screen[source][ordinal], tag)
         else:
@@ -62,7 +70,8 @@ def audit(data, pages, gold, arms):
         stats[arm].append(dict(task=task, image=idx, covered=covered, outcome=outcome,
                                point=coord, first=first, decision=elapsed, invalid=kind == "invalid",
                                score=score, margin=margin, setup=pref, count=n))
-    require(len(used) == len(arms) * len(gold) and len(frames) == len(arms) * len(pages),
+    expected = len(pages) if shortlist is None else len(gold)
+    require(len(used) == len(arms) * len(gold) and len(frames) == len(arms) * expected,
             "missing query or frame")
     for group in stats.values():
         group.sort(key=lambda r: r["task"])

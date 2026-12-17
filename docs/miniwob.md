@@ -1,22 +1,23 @@
 # MiniWoB++ 网页控件实测
 
-2026-12-17 在 Apple 芯片 Mac、macOS 26.6、Swift 6.3.3 上，使用 [Farama MiniWoB++ 固定版本](https://github.com/Farama-Foundation/miniwob-plusplus/tree/63ef788082fc5f51bd8f134ff8135831f6621457/miniwob/html/miniwob) 的 9 个原始网页任务，每类分两批使用 128 个种子。四条路径各做同样的 1,152 题，共 4,608 局。[逐题记录](data/miniwob/results.csv)保留了失败、提前停止和每一步模拟审批。
+2026-12-17 在 Apple 芯片 Mac、macOS 26.6、Swift 6.3.3 上，使用 [Farama MiniWoB++ 固定版本](https://github.com/Farama-Foundation/miniwob-plusplus/tree/63ef788082fc5f51bd8f134ff8135831f6621457/miniwob/html/miniwob) 的 9 个原始网页任务，每类分三批使用 192 个种子。四条路径各做同样的 1,728 题，共 6,912 局。[首批](data/miniwob/results.csv)、[第二批](data/miniwob/validation.csv)与[第三批](data/miniwob/third.csv)保留失败、提前停止和每一步模拟审批。
 
-**当前本地控制逻辑完成 713/1,152 题（61.9%）。** 其中 458 题无需审批即可完成，255 题在测试页里模拟用户同意了提交。单步路径完成 352 题，新增的 361 题来自有明确名称和顺序的多步操作。按任务与可见输入去重后，当前路径完成 584/1,016 题（57.5%）。另有 2,106 次[中文指令与界面变化回归](#中文指令与界面变化回归)，分开计分。
+**应用当前使用的本地逻辑完成 1,071/1,728 题（62.0%）。** 其中 685 题无需审批即可完成，386 题在测试页里模拟用户同意。单步路径完成 531 题，多步路径多完成 540 题。按任务与可见输入去重后，当前路径完成 875/1,522 题（57.5%）。另有 2,106 次[中文指令与界面变化回归](#中文指令与界面变化回归)，分开计分。
 
 本实验测量英文原句进入本地控制逻辑后，能否在页面里实际触发正确的点击。它没有经过麦克风、豆包、DeepSeek、macOS 辅助功能、真实审批框、屏幕识别或系统鼠标，不能据此估算语音时延、桌面成功率或完整 MiniWoB++ 分数。
 
 ## 追加验证
 
-首次验证时固定控制逻辑，改用新种子 1064–1127，在相同九类任务上再次运行四条路径。[追加记录](data/miniwob/validation.csv)包含另外 2,304 局。这里检验随机布局和标签变化，任务类型仍与首批相同。增加中文口语解析、控件身份和勾选状态校验后，重新运行了全部 4,608 局。除依赖时钟的加权奖励外，修复前后各行一致。两批现均用作回归测试。
+最初两批合计完成 713/1,152 题。0.6.3 复跑这 4,608 局时，除依赖时钟的加权奖励外，各行一致。随后用相同程序在 1128–1191 的新种子上再跑四条路径。第三批 514 个不同的初始画面中，506 个未在前两批出现，当前路径完成其中 291 题。新种子检验的是已知任务中的随机布局与标签变化。
 
 | 批次 | 当前本地路径完成 | 无需审批即完成 | 模拟同意后完成 | 页面点击 | 去重后完成 |
 |---|---:|---:|---:|---:|---:|
 | 1000–1063 | 353/576（61.3%） | 233 | 120 | 596 | 292/513 |
 | 1064–1127 | 360/576（62.5%） | 225 | 135 | 622 | 298/512 |
-| 合计 | **713/1,152（61.9%）** | **458** | **255** | **1,218** | **584/1,016（57.5%）** |
+| 1128–1191 | 358/576（62.2%） | 227 | 131 | 598 | 296/514 |
+| 合计 | **1,071/1,728（62.0%）** | **685** | **386** | **1,816** | **875/1,522（57.5%）** |
 
-合计去重覆盖两批之间的重复输入。两批共 439 次失败均未点击。对照组的合计完成数分别为原始路由 0、英文单步 352、测试用拆分 818。以下细分数据均为首批。
+合计去重覆盖批次之间的重复输入。当前本地路径的 657 次失败均未点击。对照组的合计完成数分别为原始路由 0、英文单步 531、测试用拆分 1,226。以下细分数据均为首批。
 
 ## 四种口径
 
@@ -47,6 +48,48 @@
 - 不同种子可能产生相同的可见指令和控件。例如标签页内容虽有变化，题干和可选控件只出现三种组合。按任务、题干与可见控件的角色、名称、位置和勾选状态去重，保留 513 题。四条路径分别完成 0、113（22.0%）、292（56.9%）、349（68.0%）题。
 - 当前本地路径有 223 次提前停止，均未点击。18 次源自同名、大小写或标点归一后重名，1 次首个按钮中心被遮挡。另有 8 次要求什么也不选就提交，2 次选项名为纯数字，2 次超过 5 步，均按安全规则停止。
 - 其余 192 次失败平均分布在对话框作用范围、近义词选择和跨标签搜索三个任务。当前本地路径不推断图标含义、语义近似或页面搜索策略。所有失败保留在分母中。
+
+## 跨标签页搜索原型
+
+**以下是单独编译的 WebKit 实验，未接入已打包的 EMV。** 原有路径在 `click-tab-2` 的 192 个种子上完成 0 题。[独立策略](../Tests/MiniWoB/Tabs/Search.swift)识别这条任务固定的英文题干，从可见标签中逐个查找唯一同名链接。读不到目标便换到一个未访问的标签。切换后要读回所选标签，再核对标签组的顺序、名称和元素身份。每次实际请求前重读一次，网页按照坐标、文字和面板归属检查后触发事件。实验中每个最终链接都模拟一次审批，不计人的等待。程序不读取隐藏页面的文字、正确答案或任务内部变量。题型已知，这里的改进同时包含特定句式解析和搜索能力。
+
+[同一批 192 个种子](data/miniwob/tabs.csv)轮换四种等待方式，共 768 局。四种策略均成功 189 题，50 题初始页就看到目标，65 题切换一次，74 题切换两次。3 题遇到同名链接，均未发出链接点击。其中 2 题已换过两次标签。每种策略共发出 217 次切换与 189 次链接点击。上游页面对 189 次链接点击的原始奖励全部为 1。若遇到同名，原网页可能接受任一同名项，实验仍保守停止。
+
+| 切换后的条件 | 首个请求 | 最终链接请求 | 取到网页奖励 |
+|---|---:|---:|---:|
+| 固定等 25 ms | 4.50 / 7.74 | 68.92 / 81.36 | 70.44 / 83.84 |
+| 立即重读 | 4.43 / 5.80 | 11.85 / 21.67 | 14.64 / 23.61 |
+| 收到选中状态变化 | 4.61 / 7.27 | 13.11 / 19.47 | 15.22 / 22.13 |
+| 观察到选中且面板可见、不忙 | 4.50 / 7.34 | 13.56 / 21.08 | 15.49 / 23.59 |
+
+表中只比较四组都成功且切换次数相同的 139 个多步任务。单位为毫秒，P50 / P95。从开始读当前页起算，请求时间在 Swift 将坐标传给 WebKit 之前记录，结束时间包括取回上游原始奖励。该计时不含人声、转写、系统 AX 或系统鼠标事件。每次需要观察时都在切换前挂好 MutationObserver，收到通知仍需复查。固定等待与等面板就绪逐题相减，后者在 139 题中全都较快，差值中位数为 51.37 毫秒。
+
+### 如果界面更新比操作慢
+
+在前 64 个种子上再用[独立脚本](../Tests/MiniWoB/Tabs/Changes.swift)模拟四类变化，共 1,024 局。20 个初始页即可完成的任务未触发注入，在每组中均完成。下表只看另 44 个真正切换的任务。前两行数字是达到原网页成功条件的数量。后两行期望停止，数字是没有再切换也没有点链接的数量。
+
+| 注入情况 | 固定等 25 ms | 立即重读 | 等选中通知 | 等面板就绪 |
+|---|---:|---:|---:|---:|
+| [选中延后 45 ms](data/miniwob/tabs-later.csv)，应完成 | 0 | 0 | 43 | 43 |
+| [选中后内容晚到 45 ms](data/miniwob/tabs-paint.csv)，应完成 | 0 | 0 | 0 | 43 |
+| [同名标签被替换](data/miniwob/tabs-replaced.csv)，应停止 | 44 | 44 | 44 | 44 |
+| [面板持续加载](data/miniwob/tabs-stuck.csv)，应停止 | 0 | 0 | 0 | 44 |
+
+
+面板就绪组在两类延迟中各有 1 个同名链接，因此没有继续。在内容晚到和持续加载的两类实验中，其余三组都提前发出了第二次切换，每组各 44 次，最终没有点击链接。面板就绪组在持续加载时首个等待超时即停止，等待上限设置为 150 毫秒，含首次读页和取回奖励的总时长为 157.72 / 159.61 毫秒。决策需要同时看选中项、关联面板的可见状态与忙碌标记。实验模拟了规范报告这些状态的网页。实际应用可能不报告加载，系统通知也可能缺失，因此仍需在动作前核对，无法验证时应停止。
+
+要复跑这组实验，先获取下面命令中的上游仓库，再在 EMV 根目录运行。普通复核用 `make test-miniwob` 即可，默认只检查已保存的表格。运行脚本只接受不存在的输出路径。
+
+```sh
+base=/tmp/emv-miniwob-source
+scratch="$(mktemp -d)"
+Tests/MiniWoB/Tabs/run.sh "$base" "$scratch/original.ndjson" 192
+python3 -B Tests/MiniWoB/Tabs/report.py "$scratch/original.ndjson"
+for change in later paint replaced stuck; do
+  Tests/MiniWoB/Tabs/run.sh "$base" "$scratch/$change.ndjson" 64 "$change"
+  python3 -B Tests/MiniWoB/Tabs/report.py "$scratch/$change.ndjson" --kind "$change"
+done
+```
 
 ## 运行与计分
 
@@ -94,7 +137,8 @@
 git clone https://github.com/Farama-Foundation/miniwob-plusplus.git /tmp/emv-miniwob-source
 scripts/miniwob.sh /tmp/emv-miniwob-source /tmp/emv-miniwob-results.csv
 scripts/miniwob.sh /tmp/emv-miniwob-source /tmp/emv-miniwob-validation.csv 64 1064
-python3 scripts/miniwob_report.py /tmp/emv-miniwob-results.csv /tmp/emv-miniwob-validation.csv
+scripts/miniwob.sh /tmp/emv-miniwob-source /tmp/emv-miniwob-third.csv 64 1128
+python3 scripts/miniwob_report.py /tmp/emv-miniwob-results.csv /tmp/emv-miniwob-validation.csv /tmp/emv-miniwob-third.csv
 Tests/MiniWoB/Robustness/run.sh /tmp/emv-miniwob-source /tmp/emv-miniwob-zh.csv
 python3 Tests/MiniWoB/Robustness/report.py /tmp/emv-miniwob-zh.csv
 ```
@@ -106,6 +150,8 @@ CSV 的 `desktop` 表示应用意图分流结果，仅当前路径填写。`simu
 仅复核仓库内的证据时运行以下命令。中文记录中 `actions` 为实际点击的角色与名称，`approvals` 为模拟审批次数，`replacement_hit` 标记替换控件收到事件。画面摘要 `view_sha256` 覆盖可见题干、起始控件和注入变化后的控件。不同机器或系统版本的几何布局可能不同，跨机器复跑时可以省略 `--before`。
 
 ```sh
-python3 scripts/miniwob_report.py docs/data/miniwob/results.csv docs/data/miniwob/validation.csv
+python3 scripts/miniwob_report.py docs/data/miniwob/results.csv docs/data/miniwob/validation.csv docs/data/miniwob/third.csv
 python3 Tests/MiniWoB/Robustness/report.py docs/data/miniwob/chinese.csv --before docs/data/miniwob/chinese-before.csv
+python3 -B Tests/MiniWoB/Tabs/test_report.py
+python3 -B Tests/MiniWoB/Tabs/report.py
 ```

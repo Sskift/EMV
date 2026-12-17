@@ -62,6 +62,10 @@
 4. [DisplayDamage](../Tests/Perception/Hybrid/DisplayChanges.swift)读取 ScreenCaptureKit 附件中的[显示时间](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo/displaytime)和[变化矩形](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo/dirtyrects)。同一目标的变化合并到最近待识别区域。遇到丢帧、尺寸变化或无效数据，要求全量刷新或停止。用内存生成的 CoreMedia 缓冲区测试，未创建真实视频流。
 5. 把持续观察接入产品之前，执行前还要核实当前焦点、权限、安全输入、遮挡、用户接管与动作确认。应用切换和最终按钮派发分别打点，动作后核验结果。执行结果未知时先观察，避免重复输入。
 
+## 收到变化通知就能继续吗
+
+在[跨标签页的 WebKit 对照](miniwob.md#跨标签页搜索原型)里，提前注册观察器，等选中项和内容就绪再重读。从第一次观察到发起最终点击的中位数为 13.56 毫秒，固定等 25 毫秒再读则为 68.92 毫秒。这组 139 题至少切换一次，题面更新是同步的。把内容显示延迟 45 毫秒后，只等选中通知的策略在 44/44 个需要切换的案例里过早发出了下一次切换。检查面板可见且不忙后，43 题完成，1 题提示同名并停止。该实验只在合成网页里注入变化，真实 AX 可能缺少忙碌标记。视频帧出现变化和 AX 发通知都只能提示重新核对，不能证明目标已经可用。
+
 ## 独立复核
 
 ```sh

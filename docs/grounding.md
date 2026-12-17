@@ -139,6 +139,38 @@
 
 只看这一组最终找对的 345 道题，想在定稿后 500 ms 内拿到正确位置，所需提前量的中位数为 176 ms，P95 为 1,192 ms。把截止线压至 100 ms，有 1 题完整决定本身已经来不及，其他 344 题所需提前量为 574 / 1,592 ms。这些数字以已命中的题为条件。单有稳定的推理速度，仍不足以解决选错目标的问题。
 
+## 超轻量检索能否缩小范围
+
+也测了 CPU 上的 BGE 小模型。输入仍是同一批 993 条英文短句。使用 [Xenova 的中文版本](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781) 和 [英文版本](https://huggingface.co/Xenova/bge-small-en-v1.5/tree/ea104dacec62c0de699686887e3f920caeb4f3e3) 的量化 ONNX 权重、对应分词器及同一套[本机编码实现](../scripts/local_selector.py)。中文模型是语言不匹配的对照。这些分数不能推断用户说中文时的效果。
+
+[检索程序](../Tests/Perception/Screen2AX/retrieve.py)对每个画面的标签去重，分批做单位化向量，保留重复标签的所有实际位置。完全无名称时只编码角色名。每个任务单独做向量并计算余弦相似度，按得分从高到低取前八个。分数相同按原列表顺序排列。第一名没有可拒绝的置信度门槛，画面没有候选时才放弃。前三和前八表示列表中至少有一个点落进标注框，每题只计一次，不能算作一次点击成功。
+
+| 模型和输入 | 首选命中 / 指错 / 无候选 | 前三包含 | 前八包含 | 每画面建索引 P50 / P95 | 有候选的单条查询 P50 / P95 |
+|---|---:|---:|---:|---:|---:|
+| 中文，具名控件 | 69 / 784 / 140 | 128 | 251 | 5.47 / 32.58 | 1.25 / 2.74 |
+| 中文，具名控件与快速 OCR | 62 / 931 / 0 | 105 | 192 | 30.06 / 98.21 | 1.28 / 2.68 |
+| 中文，扩展控件关联快速 OCR | 61 / 932 / 0 | 107 | 180 | 42.03 / 127.85 | 1.28 / 2.47 |
+| 英文，具名控件 | 227 / 626 / 140 | 282 | 351 | 10.03 / 67.75 | 2.36 / 3.77 |
+| 英文，具名控件与快速 OCR | 284 / 709 / 0 | 354 | 441 | 50.34 / 204.83 | 2.33 / 3.97 |
+| 英文，扩展控件关联快速 OCR | 282 / 711 / 0 | 371 | 473 | 71.90 / 271.45 | 2.36 / 3.85 |
+
+时间单位毫秒，排除模型加载、取树、识字、语音和动作。每种来源独立建索引，按图轮换顺序，表中查询时间只统计有候选时的实际检索。[中文权重逐题数据](../Tests/Perception/Screen2AX/embedding.csv) · [英文权重逐题数据](../Tests/Perception/Screen2AX/embedding-en.csv) · [评分程序](../Tests/Perception/Screen2AX/retrieve_report.py)
+
+以英文模型配具名控件和快速 OCR 为例，检索很快，但即使只保留第一、第二名分数差超过 0.000001 的建议，也只命中 222 条、指错 606 条。与完整窗口的 Qwen 建议相差不超过 6 像素时，仍有 160/393 个错误。检索目标相似度与执行意图是两个独立问题。
+
+## 用小模型复核检索的前八名
+
+[本机复排](../Tests/Perception/Screen2AX/rerank.py)只给同一 Qwen 模型看英文 BGE 的前八个候选及其角色、位置和名称。每个输入仍做 993 道题，不足八个时全部保留。候选列表依赖问题，所以即使窗口没有变化，也得等检索结果出来再建模型前缀。
+
+| 候选来源 | 首选直接命中 | 复排命中 / 指错 / 放弃 | 复排纠正 / 从对变错或放弃 | 已建向量索引 P50 / P95 | 临时建索引 P50 / P95 |
+|---|---:|---:|---:|---:|---:|
+| 具名控件与快速 OCR | 284 | 263 / 617 / 113 | 79 / 100 | 206 / 343 | 273 / 574 |
+| 扩展控件关联快速 OCR | 282 | 281 / 629 / 83 | 97 / 98 | 209 / 337 | 311 / 628 |
+
+时间单位毫秒。CPU 检索与 GPU 推理分批运行，[逐题合并计时](../Tests/Perception/Screen2AX/rerank_report.py)将同一条的检索、新前缀编码和完整决定相加，再求分位数。最后一列还计入当前画面的索引生成。没有运行并发流水线，时间未包含取树、识字、语音、网络或鼠标。两行各有 4 条格式无效，已计入放弃。[复排逐题记录](../Tests/Perception/Screen2AX/rerank.csv)
+
+以第一行为例，单看模型解码中位数只需 42.6 毫秒，但新前缀的中位数另需 160.5 毫秒。与完整窗口临时建前缀相比，复排减少了等待，也丢掉了 114 个原本能选对的目标，只补回 32 个新命中。若语音结束前已缓存完整窗口，完整窗口的 49 毫秒反而更快。即便 BGE 与复排的落点在横纵方向都相差不超过 6 像素，仍有 80/253 个错误。现阶段可以考虑用检索生成少量供人选择的提示，不能以两者一致代替应用、窗口和控件身份校验。
+
 ## 复核方法
 
 `make test-perception` 只需 Python 标准库，可复核现有数据。以下命令用于从头复测，前两次带 `--download` 的数据准备会下载[固定版本的公开数据](../Tests/Perception/DATASETS.md)。使用 macOS、Swift、Python 3.13、uv 和足够的本机空间。图像、任务与候选文字都留在新建的工作目录。
@@ -169,4 +201,21 @@ export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 "$python" -B "$ax/local_rank.py" "$run/ax/paired/queries.json" "$run/extended.jsonl" "$model" "$run/linked.csv" --linked
 "$python" -B "$ax/rank_report.py" "$run/basic.csv" "$run/linked.csv" \
   --points "$run/points.jsonl" --baseline "$run/ax.csv"
+```
+
+CPU 检索另用 Python 3.13、`onnxruntime==1.32.0`、`tokenizers==0.23.3`、`numpy==2.5.5`。模型目录各包含对应的 `tokenizer.json` 与 `onnx/model_quantized.onnx`，后者放在模型目录顶层，文件名保持 `model_quantized.onnx`。这组命令沿用前面的工作目录、候选和本地 Qwen 环境。
+
+```sh
+cpu=/path/to/cpu-env/bin/python3
+export TOKENIZERS_PARALLELISM=false
+for lang in zh en; do
+  "$cpu" -B "$ax/retrieve.py" "$run/ax/paired/queries.json" "$run/extended.jsonl" \
+    "/path/to/bge-small-$lang-v1.5" "$run/$lang.csv"
+done
+python3.13 -B "$ax/retrieve_report.py" "$run/zh.csv" "$run/en.csv" \
+  --reference "$run/points.jsonl" "$run/ax.csv" "$run/basic.csv" "$run/linked.csv"
+"$python" -B "$ax/rerank.py" "$run/ax/paired/queries.json" "$run/extended.jsonl" \
+  "$run/en.csv" "$model" "$run/rerank.csv"
+python3.13 -B "$ax/rerank_report.py" "$run/rerank.csv" --retrieval "$run/en.csv" \
+  --reference "$run/points.jsonl" "$run/ax.csv" "$run/basic.csv" "$run/linked.csv"
 ```

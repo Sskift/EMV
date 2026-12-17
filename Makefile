@@ -80,7 +80,9 @@ test-replies:
 	.build/check-replies
 
 test-miniwob:
-	python3 scripts/miniwob_report.py docs/data/miniwob/results.csv docs/data/miniwob/validation.csv
+	python3 -B Tests/MiniWoB/Tabs/test_report.py
+	python3 -B Tests/MiniWoB/Tabs/report.py
+	python3 scripts/miniwob_report.py docs/data/miniwob/results.csv docs/data/miniwob/validation.csv docs/data/miniwob/third.csv
 	python3 Tests/MiniWoB/Robustness/report.py docs/data/miniwob/chinese.csv --before docs/data/miniwob/chinese-before.csv
 
 test-desktop-results:
@@ -113,6 +115,9 @@ test-perception:
 	python3 -B Tests/Perception/Screen2AX/rank_report.py Tests/Perception/Screen2AX/basic.csv Tests/Perception/Screen2AX/linked.csv
 	python3 -B Tests/Perception/Screen2AX/test_lead.py
 	python3 -B Tests/Perception/Screen2AX/lead.py --arm tree_fast --arm linked_fast
+	python3 -B Tests/Perception/Screen2AX/test_retrieve.py
+	python3 -B Tests/Perception/Screen2AX/retrieve_report.py
+	python3 -B Tests/Perception/Screen2AX/rerank_report.py
 	python3 -B Tests/Perception/Hybrid/test_report.py
 	python3 -B Tests/Perception/Hybrid/report.py Tests/Perception/Hybrid/measurements.csv
 
