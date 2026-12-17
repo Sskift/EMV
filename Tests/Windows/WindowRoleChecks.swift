@@ -28,6 +28,23 @@ enum WindowRoleChecks {
     precondition(classify("AXDialog", false, role: "AXGroup") == .blocking)
     precondition(classify("AXFloatingWindow", true) == .blocking)
     precondition(classify("AXDialog", false, role: "AXSheet") == .blocking)
+    // In the live fixture, the same nonresizable NSWindow reported a
+    // different subrole after miniaturization. A sharing panel did not.
+    for focused in [false, true] {
+      for main in [false, true] {
+        for modal: Bool? in [true, false, nil] {
+          let result = WindowRole.classify(
+            role: "AXWindow", subrole: "AXDialog", modal: modal, focused: focused,
+            main: main, minimized: true)
+          precondition(
+            result == (!focused && !main && modal == false ? .minimizedDialog : .blocking))
+        }
+      }
+    }
+    precondition(
+      WindowRole.classify(
+        role: "AXWindow", subrole: "AXSystemDialog", modal: false, focused: false,
+        main: false, minimized: true) == .blocking)
 
     // A missing AXModal value cannot establish that a dialog is nonmodal.
     var error = AXError.noValue

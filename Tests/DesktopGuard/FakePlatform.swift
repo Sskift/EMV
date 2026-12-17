@@ -10,6 +10,7 @@ final class AXUIElement: NSObject {
   var attributes: [String: AnyObject] = [:]
   var actions = ["AXPress"]
   var batchFailure = false
+  var pid: pid_t = Fixture.pid
 
   init(_ name: String, role: String) {
     self.name = name
@@ -23,11 +24,20 @@ final class AXUIElement: NSObject {
 
   subscript(key: String) -> AnyObject? {
     get { attributes[key] }
-    set { attributes[key] = newValue }
+    set {
+      attributes[key] = newValue
+      if key == "AXChildren", let children = newValue as? [AXUIElement] {
+        // Removing a child intentionally leaves its stale parent readable.
+        for child in children { child["AXParent"] = self }
+      }
+    }
   }
 }
 
-enum AXError { case success, attributeUnsupported, notImplemented, cannotComplete, noValue }
+enum AXError {
+  case success, attributeUnsupported, notImplemented, cannotComplete, noValue
+  case failure, illegalArgument, apiDisabled, invalidUIElement
+}
 enum AXValueType { case cgPoint, cgSize, axError }
 typealias AXValue = NSValue
 
@@ -46,6 +56,7 @@ final class Fixture {
   let errorField = NSValue(point: CGPoint(x: -1234, y: -99))
   var fieldError = AXError.cannotComplete
   var hit: AXUIElement?
+  var hitPoints = [CGPoint]()
   var front = true
   var trusted = true
   var secure = false
@@ -105,6 +116,10 @@ func AXUIElementCreateApplication(_ pid: pid_t) -> AXUIElement {
   return Fixture.current.root
 }
 func AXUIElementCreateSystemWide() -> AXUIElement { Fixture.current.root }
+func AXUIElementGetPid(_ node: AXUIElement, _ pid: inout pid_t) -> AXError {
+  pid = node.pid
+  return pid > 0 ? .success : .cannotComplete
+}
 func AXUIElementSetMessagingTimeout(_ node: AXUIElement, _ timeout: Float) {}
 // The real frameworks expose distinct CF types. Plain NSObject and NSValue
 // in a Foundation-only fixture can otherwise report the same CFTypeID.
@@ -171,6 +186,7 @@ func AXUIElementPerformAction(_ node: AXUIElement, _ action: CFString) -> AXErro
 func AXUIElementCopyElementAtPosition(
   _ system: AXUIElement, _ x: Float, _ y: Float, _ hit: inout AXUIElement?
 ) -> AXError {
+  Fixture.current.hitPoints.append(CGPoint(x: CGFloat(x), y: CGFloat(y)))
   Fixture.current.inspectHit?()
   hit = Fixture.current.hit
   return .success

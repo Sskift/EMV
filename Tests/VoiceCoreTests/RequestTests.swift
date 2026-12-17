@@ -12,6 +12,9 @@ func checkRequests() throws {
       fatalError("An incomplete request must never select a control")
     }
   }
+  check("要作文档开头。", .answer)
+  check("在文本编辑里跳转到文档开头", .desktop("跳转到文档开头", app: "文本编辑"))
+  check("在阿里云盘里跳转到文档末尾", .desktop("跳转到文档末尾", app: "阿里云盘"))
   for phrase in ["跳到文档开头", "跳到文档末尾", "回到底部，底部。", "点击数字七", "点击加号"] {
     check("在计算器里" + phrase, .desktop(phrase, app: "计算器"))
   }

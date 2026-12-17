@@ -112,7 +112,7 @@ bash Tests/Perception/MCP/check-cache.sh /path/to/skfiy-next
 
 ### 离线验证窗口通知
 
-[AXWindowSignal 研究模块](../Tests/Perception/Hybrid/AXWindowSignal.swift) 在后台注册通知，主线程只向调用者传递获准的事件名。应用级订阅可以接到同一进程其他窗口的事件，代价是多刷新几次。调用方可通过 `subscribedEvents` 和 `observesCoreChanges` 区分完整和部分订阅，即使注册成功也需要继续核查目标。
+[AXWindowSignal 研究模块](../Sources/EMV/AXWindowSignal.swift) 在后台注册通知，主线程只向调用者传递获准的事件名。应用级订阅可以接到同一进程其他窗口的事件，代价是多刷新几次。调用方可通过 `subscribedEvents` 和 `observesCoreChanges` 区分完整和部分订阅，即使注册成功也需要继续核查目标。
 
 [回归脚本](../Tests/Perception/MCP/check-signal.sh) 先用真实 SDK 做类型检查，运行时只编译 Foundation、[内存模拟环境](../Tests/Perception/MCP/SignalMocks.swift)和[测试用例](../Tests/Perception/MCP/SignalChecks.swift)。五组检查均通过，覆盖权限缺失或撤回、PID 复用、窗口归属错误、部分或全部注册失败、25 个模拟事件名、未知事件过滤、取消、退出及停止后到达的旧回调。没有对真实进程建立观察器。实际应用能否送达每种通知仍需另测。
 

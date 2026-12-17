@@ -3,6 +3,13 @@ import ApplicationServices
 import Carbon.HIToolbox
 import VoiceCore
 
+// Only a category, never the window title, a control name or its contents.
+enum ScanIssue: String {
+  case structure = "控件树读取失败"
+  case attributes = "控件属性读取失败"
+  case budget = "已达扫描上限"
+}
+
 struct Scene {
   var pid: pid_t
   var app: String
@@ -13,6 +20,7 @@ struct Scene {
   // Process-local only. These values must never be included in a model request.
   var scannedTitle: String? = nil
   var scanComplete = false
+  var scanIssue: ScanIssue?
   var numberedSelection: Int? = nil
   var blockingSheet = false
   var directChildren: [AXUIElement]? = nil
@@ -44,6 +52,7 @@ struct Scene {
     scope.checkedStates = [:]
     scope.numberedSelection = nil
     scope.scanComplete = false
+    scope.scanIssue = nil
     if let frame { scope.rect = frame }
     return scope
   }
@@ -110,12 +119,34 @@ enum Desktop {
   }
   // Multiple-attribute reads can succeed while individual fields time out.
   // Unsupported and genuinely absent optional fields are normal on macOS.
-  static func failed(_ value: AnyObject) -> Bool {
+  private static func attributeError(_ value: AnyObject) -> AXError? {
     guard CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError
-    else { return false }
+    else { return nil }
     var error = AXError.success
-    guard AXValueGetValue(value as! AXValue, .axError, &error) else { return true }
-    return error != .attributeUnsupported && error != .noValue && error != .notImplemented
+    guard AXValueGetValue(value as! AXValue, .axError, &error) else { return .illegalArgument }
+    return error == .attributeUnsupported || error == .noValue || error == .notImplemented
+      ? nil : error
+  }
+  static func failed(_ value: AnyObject) -> Bool { attributeError(value) != nil }
+
+  // Only an ordinary failed lookup or a timeout on an unused field can be
+  // irrelevant. Invalid elements, permission failures and unknown errors stop.
+  private static func fieldLocal(_ value: AnyObject) -> Bool {
+    guard let error = attributeError(value) else { return true }
+    return error == .cannotComplete || error == .failure
+  }
+  // nil means an unreadable higher-priority label; "" means no label.
+  // Once a non-empty name is known, lower-priority fields cannot change it.
+  private static func controlName(_ values: [AnyObject], order: [Int], checkErrors: Bool) -> String?
+  {
+    for index in order {
+      if checkErrors && failed(values[index]) { return nil }
+      if let value = values[index] as? String {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+      }
+    }
+    return ""
   }
   private static func element(_ e: AXUIElement, _ attr: String) -> AXUIElement? {
     element(read(e, attr))
@@ -252,9 +283,42 @@ enum Desktop {
   static func scan(_ context: Scene, budget: Double = 145) -> Scene {
     collect(context, budget: budget, matching: nil)
   }
+  /// Diagnostic only. No values, titles, element references, positions or
+  /// typed text are included in the result. Use the production traversal.
+  static func keypadReadout(_ context: Scene) throws -> [String: Int] {
+    var report = [String: Int]()
+    func count(_ field: String) { report[field, default: 0] += 1 }
+    let scene = collect(context, budget: 145, matching: nil, failure: count)
+    try scene.checked()
+    report["controls"] = scene.targets.count
+    report["complete"] = scene.scanComplete ? 1 : 0
+    report["scan_us"] = Int(scene.cost * 1000)
+    if let issue = scene.scanIssue { count("initial_" + String(describing: issue)) }
+    guard
+      let action = try LocalizedButton.resolve("点击等号", bundle: scene.bundle, targets: scene.targets)
+        ?? Router.route("点击等号", in: scene.targets),
+      let id = action.id, let selected = scene.targets.first(where: { $0.id == id }),
+      let original = scene.refs[id]
+    else {
+      count("no_candidate")
+      return report
+    }
+    let tokens = LocalizedButton.verificationTokens(for: selected, bundle: scene.bundle)
+    let again = collect(scene, budget: 240, matching: tokens, failure: count)
+    try again.checked()
+    report["matches"] = again.targets.count
+    report["verify_us"] = Int(again.cost * 1000)
+    report["same"] = again.refs[1].map { CFEqual($0, original) ? 1 : 0 } ?? 0
+    if let issue = again.scanIssue { count("recheck_" + String(describing: issue)) }
+    return report
+  }
+
   // Normal discovery has a small latency and payload budget. For a name-based
   // click on a partial tree, do a bounded second pass retaining only matches.
-  private static func collect(_ context: Scene, budget: Double, matching tokens: Set<String>?)
+  private static func collect(
+    _ context: Scene, budget: Double, matching tokens: Set<String>?,
+    failure: ((String) -> Void)? = nil
+  )
     -> Scene
   {
     var scene = context
@@ -264,6 +328,7 @@ enum Desktop {
     scene.numberedSelection = nil
     scene.scannedTitle = nil
     scene.scanComplete = false
+    scene.scanIssue = nil
     scene.blockingSheet = false
     scene.directChildren = nil
     scene.uncheckedChildren = []
@@ -292,7 +357,6 @@ enum Desktop {
     let maxNodes = tokens == nil ? 750 : 1800
     let maxQueue = tokens == nil ? 950 : maxNodes
     let maxTargets = tokens == nil ? 160 : 2
-    var complete = true
     var queue = [w]
     var i = 0
     var seen = Set<AXUIElement>()
@@ -305,12 +369,14 @@ enum Desktop {
       guard seen.insert(node).inserted else { continue }
       AXUIElementSetMessagingTimeout(node, 0.045)
       guard let a = attributes(node, fields), let role = a[0] as? String else {
-        complete = false
+        failure?("missing_role_or_batch")
+        scene.scanIssue = .structure
         if i == 1 { scene.window = nil }
         continue
       }
       if i == 1 {
         guard !failed(a[2]) else {
+          scene.scanIssue = .attributes
           scene.window = nil
           return scene
         }
@@ -331,28 +397,62 @@ enum Desktop {
         scene.targets.removeAll()
         scene.refs.removeAll()
         scene.checkedStates.removeAll()
-        complete = false
         break
       }
-      if a.contains(where: failed) { complete = false }
+      let hasErrors = a.contains(where: failed)
+      if hasErrors {
+        if let failure {
+          for index in a.indices where failed(a[index]) { failure(fields[index]) }
+        }
+        // Discovery still triggers a bounded, alias-aware second pass.
+        // Only that pass may prove an errored field irrelevant to this name.
+        if failed(a[8]) {
+          scene.scanIssue = .structure
+          continue
+        }
+        let unsafe = failed(a[1]) || failed(a[10]) || failed(a[11]) || !a.allSatisfy(fieldLocal)
+        if unsafe || (i == 1 && (failed(a[5]) || failed(a[6]))) {
+          if scene.scanIssue == nil { scene.scanIssue = .attributes }
+          continue
+        }
+        if tokens == nil && scene.scanIssue == nil { scene.scanIssue = .attributes }
+      }
       guard role != "AXSecureTextField",
         a[1] as? String != "AXSecureTextField", a[10] as? Bool != true,
         !isCloseButton(role, a[1] as? String)
       else { continue }
       if let children = a[8] as? [AXUIElement] {
         let room = maxQueue - queue.count
-        if children.count > room { complete = false }
+        if children.count > room && scene.scanIssue == nil { scene.scanIssue = .budget }
         queue.append(contentsOf: children.prefix(room))
+      } else if !(a[8] is NSNull)
+        && (CFGetTypeID(a[8]) != AXValueGetTypeID() || AXValueGetType(a[8] as! AXValue) != .axError)
+      {
+        // A malformed child list cannot stand in for a leaf. The only
+        // remaining AX errors here denote explicitly absent attributes.
+        failure?("invalid_children")
+        scene.scanIssue = .structure
       }
-      guard roles.contains(role), (a[7] as? Bool) != false,
-        let rect = frame(a[5], a[6]), scene.rect.contains(CGPoint(x: rect.midX, y: rect.midY))
-      else { continue }
-      guard
-        let name = [2, 3, 9, 4].compactMap({ a[$0] as? String }).map({
-          $0.trimmingCharacters(in: .whitespacesAndNewlines)
-        }).first(where: { !$0.isEmpty }),
-        !privateName(name), tokens?.contains(Router.token(name)) ?? true
-      else { continue }
+      guard roles.contains(role), (a[7] as? Bool) != false else { continue }
+      // Skip offscreen controls before decoding labels. If eligibility is
+      // unknown, only a definite name mismatch can rule out a second target.
+      let uncertain = hasErrors && (failed(a[5]) || failed(a[6]) || failed(a[7]))
+      let bounds = uncertain ? nil : frame(a[5], a[6])
+      if !uncertain {
+        guard let bounds, scene.rect.contains(CGPoint(x: bounds.midX, y: bounds.midY))
+        else { continue }
+      }
+      guard let name = controlName(a, order: [2, 3, 9, 4], checkErrors: hasErrors) else {
+        if scene.scanIssue == nil { scene.scanIssue = .attributes }
+        continue
+      }
+      guard !name.isEmpty, !privateName(name), tokens?.contains(Router.token(name)) ?? true else {
+        continue
+      }
+      guard let rect = bounds else {
+        if scene.scanIssue == nil { scene.scanIssue = .attributes }
+        continue
+      }
       let id = scene.targets.count + 1
       scene.targets.append(Target(id, name, role, rect))
       scene.refs[id] = node
@@ -360,7 +460,10 @@ enum Desktop {
         scene.checkedStates[id] = value
       }
     }
-    scene.scanComplete = complete && i == queue.count && !Task.isCancelled
+    if i < queue.count && scene.scanIssue == nil && !scene.blockingSheet {
+      scene.scanIssue = .budget
+    }
+    scene.scanComplete = scene.scanIssue == nil && !scene.blockingSheet && !Task.isCancelled
     scene.captured = Latency.now()
     scene.cost = scene.captured - start
     return scene
@@ -380,7 +483,22 @@ enum Desktop {
     try Task.checkCancellation()
     guard !fresh.blockingSheet else { throw Problem("出现了对话框，请先处理后再试。") }
     guard fresh.targets.count <= 1 else { throw Problem("存在同名控件或多个对应按钮，请显示编号后指定目标。") }
-    guard fresh.scanComplete else { throw Problem("控件列表不完整，请显示编号后指定目标。") }
+    guard fresh.scanComplete else {
+      let reason = fresh.scanIssue?.rawValue ?? "无法核实目标窗口"
+      // A single visible candidate is not proof of uniqueness. Offer a
+      // separate decision only if the same target survived this second read.
+      let candidate: Problem.Reason?
+      if let w = scene.window, let now = fresh.window, CFEqual(w, now),
+        scene.scannedTitle == fresh.scannedTitle, let live = fresh.refs[1], CFEqual(live, node),
+        let item = fresh.targets.first, item.name == target.name, item.role == target.role,
+        item.frame == target.frame
+      {
+        candidate = .unverifiedControl
+      } else {
+        candidate = nil
+      }
+      throw Problem("控件列表不完整（\(reason)），请显示编号后指定目标。", reason: candidate)
+    }
     guard let expected = scene.window, let current = fresh.window, CFEqual(current, expected),
       scene.scannedTitle == fresh.scannedTitle, let match = fresh.refs[1], CFEqual(match, node)
     else { throw Problem("目标窗口或控件已变化，请重新指定。") }
@@ -429,16 +547,107 @@ enum Desktop {
     }
     return Delivery("CGKey", at: first)
   }
+  private static func hit(at point: CGPoint) -> AXUIElement? {
+    guard point.x.isFinite, point.y.isFinite else { return nil }
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.10)
+    var found: AXUIElement?
+    return AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found)
+      == .success ? found : nil
+  }
+
+  // Numbers can refer to a snapshot several seconds old. A detached AX
+  // object may still return its original name, frame and window. Walk only
+  // the hit's live ancestry, checking both directions of each edge up to a
+  // direct child that verifyWindow will confirm is still in the window.
+  private static func numberedAnchor(
+    _ node: AXUIElement, hit: AXUIElement, scene: Scene
+  ) throws -> AXUIElement {
+    let stale = Problem("编号控件被遮挡、已替换或无法核实，请重新显示编号。")
+    guard let window = scene.window, let roots = scene.directChildren else { throw stale }
+    let start = Latency.now()
+    let keys = [
+      "AXParent", "AXChildren", "AXRole", "AXSubrole", "AXWindow", "AXTopLevelUIElement",
+      "AXModal", "AXProtectedContent",
+    ]
+    var current = hit
+    var child: AXUIElement?
+    var reached = false
+    var seen = Set<AXUIElement>()
+    for _ in 0..<24 {
+      try Task.checkCancellation()
+      var pid: pid_t = 0
+      guard Latency.now() - start < 120, seen.insert(current).inserted,
+        AXUIElementGetPid(current, &pid) == .success, pid == scene.pid,
+        !CFEqual(current, window)
+      else { throw stale }
+      if CFEqual(current, node) { reached = true }
+      let attached = reached && roots.contains(current)
+      if attached && child == nil { return current }
+      AXUIElementSetMessagingTimeout(current, 0.045)
+      guard let a = attributes(current, keys), !a.contains(where: failed),
+        let role = a[2] as? String, role != "AXWindow", !blocking(role, a[3] as? String),
+        !isCloseButton(role, a[3] as? String), role != "AXSecureTextField",
+        a[3] as? String != "AXSecureTextField", a[6] as? Bool != true, a[7] as? Bool != true
+      else { throw stale }
+      if element(a[4]) != nil || element(a[5]) != nil {
+        guard belongs(a[4], a[5], to: window) else { throw stale }
+      }
+      if let child {
+        guard let children = a[1] as? [AXUIElement], children.contains(child) else { throw stale }
+      }
+      if !reached {
+        // A button's icon or text may receive the hit. Never step through
+        // an independently actionable child (e.g. a link over a row).
+        var actions: CFArray?
+        guard ["AXStaticText", "AXImage", "AXGroup"].contains(role),
+          AXUIElementCopyActionNames(current, &actions) == .success,
+          (actions as? [String])?.isEmpty == true
+        else { throw stale }
+      }
+      if attached {
+        if let parent = element(a[0]), !CFEqual(parent, window) { throw stale }
+        return current
+      }
+      guard let parent = element(a[0]) else { throw stale }
+      child = current
+      current = parent
+    }
+    throw stale
+  }
+
   // Read identity and geometry together after potentially blocking action
   // discovery or hit-testing. Window closes have their own confirmation path.
-  private static func verifyControl(_ node: AXUIElement, target: Target, scene: Scene) throws {
+  private static func verifyControl(
+    _ node: AXUIElement, target: Target, scene: Scene, physical: Bool = false
+  ) throws {
     try Task.checkCancellation()
-    let check = [
+    var anchor = node
+    if scene.numberedSelection != nil {
+      guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid,
+        let found = hit(at: target.center), !physical || CFEqual(found, node)
+      else { throw Problem("无法核实编号控件的位置，请重新显示编号。") }
+      anchor = try numberedAnchor(node, hit: found, scene: scene)
+    } else if physical {
+      guard let found = hit(at: target.center), CFEqual(found, node) else {
+        throw Problem("控件被遮挡或不可点击")
+      }
+    }
+    try Task.checkCancellation()
+    var check = [
       "AXPosition", "AXSize", "AXRole", "AXSubrole", "AXEnabled", "AXTitle", "AXDescription",
       "AXPlaceholderValue", "AXHelp", "AXWindow", "AXProtectedContent", "AXTopLevelUIElement",
     ]
-    guard let a = attributes(node, check), !a.contains(where: failed), let role = a[2] as? String
+    if scene.numberedSelection != nil { check.append("AXModal") }
+    guard let a = attributes(node, check), let role = a[2] as? String
     else { throw Problem("无法核对控件状态，操作取消") }
+    let hasErrors = a.contains(where: failed)
+    if hasErrors {
+      guard a.allSatisfy(fieldLocal), !a[..<5].contains(where: failed),
+        !a[9...].contains(where: failed)
+      else { throw Problem("无法核对控件状态，操作取消") }
+    }
     guard !isCloseButton(role, a[3] as? String) else {
       throw Problem("请使用「关闭窗口」指令，核对窗口后再确认。")
     }
@@ -450,15 +659,21 @@ enum Desktop {
       (a[4] as? Bool) != false,
       a[3] as? String != "AXSecureTextField", role != "AXSecureTextField",
       role == target.role, a[10] as? Bool != true,
-      a[5...8].compactMap({ $0 as? String }).map({
-        $0.trimmingCharacters(in: .whitespacesAndNewlines)
-      }).first(where: { !$0.isEmpty }) == target.name
+      controlName(a, order: [5, 6, 7, 8], checkErrors: hasErrors) == target.name
     else { throw Problem("控件已变化，请重试") }
+    if scene.numberedSelection != nil {
+      guard a[12] as? Bool != true, !blocking(role, a[3] as? String),
+        abs(f.width - target.frame.width) < 3, abs(f.height - target.frame.height) < 3
+      else { throw Problem("编号控件已变化，请重新显示编号。") }
+    }
     if let before = scene.checkedStates[target.id], checkedState(node, role: target.role) != before
     {
       throw Problem("选项状态已发生变化，已停止。")
     }
-    try scene.checked(forControl: node)
+    try scene.checked(forControl: anchor)
+    if scene.numberedSelection != nil && IsSecureEventInputEnabled() {
+      throw Problem("安全输入期间不能点击编号控件。")
+    }
   }
 
   static func press(_ node: AXUIElement, target: Target, scene: Scene) throws -> Delivery {
@@ -487,16 +702,8 @@ enum Desktop {
       return Delivery("AXPress", at: sent)
     }
     // Only post a physical click after hit-testing the *same* live element.
-    var hit: AXUIElement?
     let p = target.center
-    let system = AXUIElementCreateSystemWide()
-    AXUIElementSetMessagingTimeout(system, 0.10)
-    guard
-      AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &hit)
-        == .success,
-      let hit, CFEqual(hit, node)
-    else { throw Problem("控件被遮挡或不可点击") }
-    try verifyControl(node, target: target, scene: scene)
+    try verifyControl(node, target: target, scene: scene, physical: true)
     var first: Double?
     for type in [CGEventType.leftMouseDown, .leftMouseUp] {
       let e = CGEvent(

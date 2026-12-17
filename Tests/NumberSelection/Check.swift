@@ -45,5 +45,61 @@ import VoiceCore
     }
     precondition(f.events.isEmpty)
     print("PASS number selection, 15 invalid contexts and numeric titles", tests)
+    try checkSuggestion()
+  }
+
+  static func checkSuggestion() throws {
+    let f = Fixture.reset()
+    let group = AXUIElement("group", role: "AXGroup")
+    group["AXChildren"] = f.errorField
+    f.b["AXChildren"] = [f.fieldB, f.button, group] as NSArray
+    let scene = Desktop.scan(f.scene)
+    let key = scene.targets.first { $0.name == "Next" }!
+    let action = Action.click(key.id)
+    func rejected(_ s: Scene) -> Problem {
+      do {
+        _ = try Desktop.execute(action, s, point: key.center)
+        fatalError("An incomplete tree cannot prove uniqueness")
+      } catch let p as Problem { return p } catch { fatalError("Wrong rejection") }
+    }
+    let problem = rejected(scene)
+    guard let suggestion = NumberSelection.suggestion(action, in: scene, error: problem) else {
+      fatalError("No visible candidate after rediscovering an unchanged button")
+    }
+    precondition(suggestion.targets == [key] && suggestion.refs.count == 1)
+    precondition(suggestion.refs[key.id] === f.button && suggestion.numberedSelection == nil)
+    precondition(NumberSelection.suggestion(.point(key.id), in: scene, error: problem) == nil)
+    precondition(
+      NumberSelection.suggestion(action, in: scene, error: Problem("AXPress 未确认")) == nil)
+    for change: (inout Scene) -> Void in [
+      { $0.scanComplete = true }, { $0.numberedSelection = key.id }, { $0.window = nil },
+      { $0.blockingSheet = true }, { $0.refs[key.id] = nil }, { $0.rect = .zero },
+      { $0.targets = [Target(key.id, "删除", "AXButton", key.frame)] },
+      { $0.targets = [Target(key.id, key.name, "AXTextField", key.frame)] },
+      { $0.targets.append(key) },
+    ] {
+      var invalid = scene
+      change(&invalid)
+      precondition(NumberSelection.suggestion(action, in: invalid, error: problem) == nil)
+    }
+    precondition(key.id == 2)
+    for words in ["点击二", "点击2", "点击第二个", "点击「2号」", "点击1号"] {
+      let pick = NumberSelection(words)!
+      precondition(
+        (try? pick.resolve(in: suggestion, elapsed: 1, context: f.scene, suggested: true)) == nil)
+    }
+    let accept = NumberSelection("请点击 2 号。")!
+    let accepted = try accept.resolve(in: suggestion, elapsed: 1, context: f.scene, suggested: true)
+    precondition(accepted.numberedSelection == key.id && accepted.refs[key.id] === f.button)
+    precondition(
+      (try? accept.resolve(in: suggestion, elapsed: 10_000, context: f.scene, suggested: true))
+        == nil)
+    let replacement = AXUIElement(key.name, role: key.role)
+    f.b["AXChildren"] = [f.fieldB, replacement, group] as NSArray
+    precondition(rejected(scene).reason == nil)
+    f.b["AXChildren"] = [f.fieldB, group] as NSArray
+    precondition(rejected(scene).reason == nil)
+    precondition(f.events.isEmpty)
+    print("PASS explicit follow-up, identity and zero events for incomplete trees")
   }
 }

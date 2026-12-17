@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 tmp="$(mktemp -d)"
 trap 'rm -r -- "$tmp"' EXIT
-source=../Hybrid/AXWindowSignal.swift
+source=../../../Sources/EMV/AXWindowSignal.swift
 {
   echo 'enum WindowOwner {'
   awk '/^  static func canTarget\(/ {copy=1} copy {print} copy && /^  }/ {exit}' \

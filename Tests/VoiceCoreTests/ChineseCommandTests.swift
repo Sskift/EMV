@@ -2,13 +2,16 @@ import Foundation
 import VoiceCore
 
 func checkChineseCommands() throws {
-  for phrase in ["跳到文档开头", "回到文档开头", "回到顶部，顶部。", "跳到文首"] {
+  for phrase in ["跳到文档开头", "回到文档开头", "回到顶部，顶部。", "跳到文首", "跳转到文档开头。", "跳转到开头", "跳转到文首"] {
     equal(try Router.route(phrase), .key(.top))
   }
-  for phrase in ["跳到文档末尾", "移到文档末尾", "回到底部，底部。", "跳到文末"] {
+  for phrase in ["跳到文档末尾", "移到文档末尾", "回到底部，底部。", "跳到文末", "跳转到文档末尾。", "跳转到末尾", "跳转到文末"] {
     equal(try Router.route(phrase), .key(.bottom))
   }
-  for phrase in ["不要跳到文档末尾", "跳到文档开头，不对，算了"] {
+  for phrase in ["要作文档开头。", "跳转到文档", "跳转到文档开头还是末尾"] {
+    isNil(try Router.route(phrase))
+  }
+  for phrase in ["不要跳到文档末尾", "跳到文档开头，不对，算了", "不要跳转到文档开头", "跳转到文末，不对，算了"] {
     equal(try Router.route(phrase), .stop)
   }
   let keys = [

@@ -83,7 +83,7 @@ public enum RequestRouter {
   // explicit control verb precedence over an early 里 or 中 inside the name.
   private static let verbScope = try! NSRegularExpression(
     pattern:
-      #"^(?:在|到|去|切到|切换到)([^，,。！？；;\n]{1,80}?)(?:里面|应用里|应用中|中|里|上)\s*[，,]?\s*((?:(?:请你|请|麻烦|帮我|给我)\s*){0,3}(?:点击|单击|指向|键入|输入|全选|复制|跳到|滚动|向上|向下|显示编号|移到|定位|click |type ).*)$"#,
+      #"^(?:在|到|去|切到|切换到)([^，,。！？；;\n]{1,80}?)(?:里面|应用里|应用中|中|里|上)\s*[，,]?\s*((?:(?:请你|请|麻烦|帮我|给我)\s*){0,3}(?:点击|单击|指向|键入|输入|全选|复制|跳到|跳转到|滚动|向上|向下|显示编号|移到|定位|click |type ).*)$"#,
     options: [.caseInsensitive])
   private static let scope = try! NSRegularExpression(
     pattern:

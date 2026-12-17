@@ -9,10 +9,13 @@ public struct ExplicitSequence: Equatable, Sendable {
     public let selection: Bool
     public let requiresApproval: Bool
     fileprivate let allowEnglishSubmit: Bool
+    fileprivate let quoted: Bool
+    fileprivate var key: LocalizedButton.Key?
     public var command: String { (selection ? "勾选" : "点击") + label }
   }
 
   public let steps: [Item]
+  public var boundKeypad: Bool { !steps.isEmpty && steps.allSatisfy { $0.key != nil } }
 
   private static let clickRoles: Set<String> = ["AXButton", "AXLink", "AXTab", "AXMenuItem"]
   private static let selectable: Set<String> = ["AXCheckBox", "AXRadioButton"]
@@ -139,6 +142,43 @@ public struct ExplicitSequence: Equatable, Sendable {
     return ExplicitSequence(steps: items)
   }
 
+  /// Bind a named keypad sequence once, after the host has resolved the
+  /// application. Never guess a hidden next key or mix aliases with a form,
+  /// a quoted name, a navigation step or an action requiring approval.
+  public static func parse(_ text: String, bundle: String, in targets: [Target]) throws -> Self? {
+    guard let raw = try parse(text) else { return nil }
+    let keypad = raw.steps.contains {
+      !$0.quoted && LocalizedButton.isKeypadRequest($0.label, bundle: bundle)
+    }
+    guard keypad else {
+      try raw.requireBoundSymbols()
+      return raw
+    }
+    var items = raw.steps
+    var ids = Set<Int>()
+    for index in items.indices {
+      let item = items[index]
+      guard !item.quoted, !item.selection, !item.requiresApproval,
+        item.role == nil || item.role == "AXButton",
+        let key = try LocalizedButton.bindKey(item.label, bundle: bundle, in: targets)
+      else { throw Problem("请确认计算器中每个按键的名称，或把操作拆开说。") }
+      let target = try key.target(in: targets)
+      guard ids.insert(target.id).inserted else { throw Problem("多步指令包含重复按键，已停止") }
+      items[index].key = key
+    }
+    return Self(steps: items)
+  }
+
+  // The intent classifier calls parse(_:) before a window is known. Bare
+  // equals signs may identify a sequence at that point but cannot authorize
+  // any step, including the first, without the host's calculator binding.
+  private func requireBoundSymbols() throws {
+    let unbound = steps.contains {
+      !$0.quoted && $0.key == nil && ($0.label == "=" || $0.label == "＝")
+    }
+    if unbound { throw Self.invalid }
+  }
+
   private static func makeItem(
     _ raw: String, selection: Bool, checkbox: Bool, formAction: Bool
   ) throws -> Item {
@@ -158,13 +198,14 @@ public struct ExplicitSequence: Equatable, Sendable {
         break
       }
     }
-    // Only the unquoted, explicit form action 提交 can match Submit. A named
-    // control in quotes stays literal. No other action gets a translated alias.
+    // Within a form, only the unquoted, explicit action 提交 can match Submit.
+    // A named control in quotes always stays literal.
     let allowEnglishSubmit = formAction && name == "提交" && (role == nil || role == "AXButton")
-    if let quoted = name.wholeMatch(of: literal) {
+    let quoted = name.wholeMatch(of: literal)
+    if let quoted {
       name = String(quoted.1)
     } else {
-      guard name.wholeMatch(of: bareName) != nil,
+      guard name.wholeMatch(of: bareName) != nil || name == "=" || name == "＝",
         name.firstMatch(of: embeddedVerb) == nil,
         !["然后", "点击", "勾选", "选中", "选择", "再点", "并且", "或", "不"].contains(where: name.contains)
       else { throw invalid }
@@ -180,11 +221,13 @@ public struct ExplicitSequence: Equatable, Sendable {
     if formAction && role == nil { role = "AXButton" }
     if let role, !(selection ? selectable : clickRoles).contains(role) { throw invalid }
     let review = formAction || Router.requiresApproval(name) || reviewNames.contains(token)
-    return Item(label: name, role: role, selection: selection, requiresApproval: review,
-      allowEnglishSubmit: allowEnglishSubmit)
+    return Item(
+      label: name, role: role, selection: selection, requiresApproval: review,
+      allowEnglishSubmit: allowEnglishSubmit, quoted: quoted != nil)
   }
 
   private func target(_ item: Item, in targets: [Target]) throws -> Target {
+    if let key = item.key { return try key.target(in: targets) }
     let token = Router.token(item.label)
     let named = targets.filter { $0.token == token || (item.allowEnglishSubmit && $0.token == "submit") }
     guard named.count <= 1 else { throw Problem("存在同名控件，请用编号指定") }
@@ -205,13 +248,17 @@ public struct ExplicitSequence: Equatable, Sendable {
   }
 
   public func preflight(in targets: [Target], checked: [Int: Bool]) throws {
+    try requireBoundSymbols()
     let form = steps.contains(where: { $0.selection })
     for (index, item) in steps.enumerated() {
       // Benign navigation may reveal a named control in the next view.
       let token = Router.token(item.label)
-      if !form, index > 0, !steps[..<index].contains(where: { $0.requiresApproval }),
+      if item.key == nil, !form, index > 0,
+        !steps[..<index].contains(where: { $0.requiresApproval }),
         !targets.contains(where: { $0.token == token })
-      { continue }
+      {
+        continue
+      }
       let match = try target(item, in: targets)
       guard !item.selection || checked[match.id] != nil else {
         throw Problem("无法确认勾选状态，已停止")
@@ -226,12 +273,16 @@ public struct ExplicitSequence: Equatable, Sendable {
     at index: Int, initial: [Target], initialChecked: [Int: Bool], current: [Target],
     checked: [Int: Bool], sameElement: (Int, Int) -> Bool
   ) throws {
+    try requireBoundSymbols()
     guard steps.indices.contains(index) else { throw Self.invalid }
     let form = steps.contains(where: { $0.selection })
     for (position, item) in steps[...index].enumerated() where position == index || item.selection {
       let live = try target(item, in: current)
       let token = Router.token(item.label)
-      if !form && position > 0 && !initial.contains(where: { $0.token == token }) { continue }
+      if item.key == nil && !form && position > 0 && !initial.contains(where: { $0.token == token })
+      {
+        continue
+      }
       let before = try target(item, in: initial)
       guard before.role == live.role, before.name == live.name, sameElement(before.id, live.id)
       else { throw Problem("多步操作目标已被替换，已停止") }
@@ -263,6 +314,7 @@ public struct ExplicitSequence: Equatable, Sendable {
   /// A nil action means the requested option is already selected. Unknown,
   /// ambiguous or changed controls are errors, never permission to continue.
   public func action(at index: Int, in targets: [Target], checked: [Int: Bool]) throws -> Action? {
+    try requireBoundSymbols()
     guard steps.indices.contains(index) else { throw Self.invalid }
     for prior in steps[..<index] where prior.selection {
       let match = try target(prior, in: targets)

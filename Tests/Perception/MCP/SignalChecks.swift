@@ -12,7 +12,7 @@ enum SignalChecks {
     precondition(!observer.attached)
   }
 
-  static func main() async {
+  static func main() async throws {
     var events: [String] = []
     let pid = Mock.fakePID
     let window = AXUIElement(pid)
@@ -125,5 +125,72 @@ enum SignalChecks {
     await waitForRemoval(released)
     precondition(ref.value == nil && !released.attached && events.count == 2)
     print("PASS revocation, app exit, ARC disposal, isolated run-loop source")
+    try await checkStepChanges()
+  }
+
+  static func checkStepChanges() async throws {
+    let pid = Mock.fakePID
+    let target = AXUIElement(pid)
+    let changes = StepChanges(pid: pid, window: target)
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while changes.subscriptions == 0 && ContinuousClock.now < deadline { await Task.yield() }
+    precondition(changes.subscriptions == 5)
+    let source = Mock.last!
+    let start = changes.revision
+    source.emit(kAXFocusedUIElementChangedNotification)
+    precondition(changes.revision == start)
+    source.emit(kAXLayoutChangedNotification)
+    var reads = 0
+    let first: Int? = try await changes.read(since: start, allowEarly: true) { final in
+      reads += 1
+      precondition(!final)
+      return 1
+    }
+    precondition(first == 1 && reads == 1 && changes.earlyReads == 1)
+
+    let stamp = changes.revision
+    source.emit(kAXValueChangedNotification)
+    reads = 0
+    let delayed: Int? = try await changes.read(since: stamp, allowEarly: true) { final in
+      reads += 1
+      // Chatter cannot consume another early read or displace a scheduled read.
+      for _ in 0..<20 { source.emit(kAXValueChangedNotification) }
+      return final ? reads : nil
+    }
+    precondition(delayed == 5 && changes.earlyReads == 2)
+    let next = changes.revision
+    source.emit(kAXCreatedNotification)
+    let noHint: Int? = try await changes.read(since: next, allowEarly: false) { _ in 42 }
+    precondition(noHint == 42 && changes.earlyReads == 2)
+    let silence: Int? = try await changes.read(since: changes.revision, allowEarly: true) { _ in 1 }
+    precondition(silence == 1 && changes.earlyReads == 2)
+
+    let waitStamp = changes.revision
+    let wake = Task { @MainActor in
+      try await changes.read(since: waitStamp, allowEarly: true) { _ -> Int? in 7 }
+    }
+    await Task.yield()
+    source.emit(kAXSelectedChildrenChangedNotification)
+    let received = try await wake.value
+    precondition(received == 7 && changes.earlyReads == 3)
+    let cancel = Task { @MainActor in
+      try await changes.read(since: changes.revision, allowEarly: true) { _ -> Int? in
+        fatalError("cancelled wait cannot request an observation")
+      }
+    }
+    cancel.cancel()
+    do {
+      _ = try await cancel.value
+      fatalError("expected cancellation")
+    } catch is CancellationError {}
+    let stopStamp = changes.revision
+    changes.stop()
+    source.emit(kAXValueChangedNotification)
+    precondition(!source.attached && changes.revision == stopStamp)
+    let none = StepChanges(pid: pid, window: nil)
+    let fallback: Int? = try await none.read(since: 0, allowEarly: true) { _ in 8 }
+    precondition(fallback == 8 && none.earlyReads == 0)
+    none.stop()
+    print("PASS five step signals, noisy/late notifications, timer fallback and cancellation")
   }
 }

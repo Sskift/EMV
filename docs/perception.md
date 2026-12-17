@@ -62,7 +62,7 @@
 
 1. [ReadAhead](../Tests/Perception/Hybrid/ReadAhead.swift)复用实际语言路由。只有明确点名应用和点击动词才提出只读请求。相同窗口合并在途读取，每轮最多发起三次。未完成就收到定稿时不排队等旧任务。预读不启动应用、不切换前台、不截图、不向模型发送控件。
 2. [WindowContext](../Tests/Perception/Hybrid/WindowContext.swift)将应用实例、窗口、文档、几何信息和轮次绑定。读取有效期从开始时计，短于 750 ms，最多复用四次。过期、截断或乱序结果无法提交。定稿后重新解析，候选在复核前后都要有效，且只能使用一次。
-3. [AXWindowSignal](../Tests/Perception/Hybrid/AXWindowSignal.swift)提供只读通知接口。注册失败、只有部分通知或观察器安静时仍需复核。同一应用其他窗口的通知可能多触发刷新。此轮只运行了隔离桩。
+3. [AXWindowSignal](../Sources/EMV/AXWindowSignal.swift)提供只读通知接口。注册失败、只有部分通知或观察器安静时仍需复核。同一应用其他窗口的通知可能多触发刷新。此轮只运行了隔离桩。
 4. [DisplayDamage](../Tests/Perception/Hybrid/DisplayChanges.swift)读取 ScreenCaptureKit 附件中的[显示时间](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo/displaytime)和[变化矩形](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo/dirtyrects)。同一目标的变化合并到最近待识别区域。遇到丢帧、尺寸变化或无效数据，要求全量刷新或停止。用内存生成的 CoreMedia 缓冲区测试，未创建真实视频流。
 5. 把持续观察接入产品之前，执行前还要核实当前焦点、权限、安全输入、遮挡、用户接管与动作确认。应用切换和最终按钮派发分别打点，动作后核验结果。执行结果未知时先观察，避免重复输入。
 

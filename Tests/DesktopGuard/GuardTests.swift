@@ -376,6 +376,7 @@ private final class Checks {
         return node
       }
       f.b["AXChildren"] = nodes as NSArray
+      f.hit = nodes.first
       return f
     }
     let calculator = "com.apple.calculator"
@@ -446,6 +447,7 @@ private final class Checks {
       let f = controls(count, duplicate: true)
       let scene = Desktop.scan(f.scene, budget: 2_000)
       check(scene.scanComplete == (count <= 160), "control cap \(count)")
+      check(scene.scanIssue == (count <= 160 ? nil : .budget), "classify control cap")
       check(scene.scannedTitle == "B", "capture title locally")
       try blocked("duplicate at index \(count)", contains: "同名") {
         guard let action = try Router.route("点击继续", in: scene.targets) else {
@@ -472,6 +474,7 @@ private final class Checks {
       let f = controls(count, groups: count > 161)
       var scene = Desktop.scan(f.scene, budget: 2_000)
       check(!scene.scanComplete, "partial tree at \(count) nodes")
+      check(scene.scanIssue == .budget, "node and queue caps are scanning limits")
       if count > 1_800 {
         try blocked("still truncated after bounded verification", contains: "编号") {
           try Desktop.execute(.click(1), scene, point: .zero)
@@ -547,11 +550,238 @@ private final class Checks {
     }
   }
 
+  func numberedHitTesting() throws {
+    func sample(editable: Bool = false) -> (
+      f: Fixture, scene: Scene, outer: AXUIElement, group: AXUIElement, icon: AXUIElement,
+      text: AXUIElement
+    ) {
+      let f = Fixture.reset()
+      let outer = AXUIElement("Panel", role: "AXGroup")
+      let group = AXUIElement("Row", role: "AXGroup")
+      let image = AXUIElement("Icon", role: "AXImage")
+      let text = AXUIElement("Label", role: "AXStaticText")
+      let decoration = AXUIElement("Content", role: "AXGroup")
+      for child in [image, text, decoration] { child.actions = [] }
+      decoration["AXChildren"] = [image, text] as NSArray
+      if editable { f.button["AXRole"] = "AXTextField" as NSString }
+      f.button["AXChildren"] = [decoration] as NSArray
+      group["AXChildren"] = [f.button] as NSArray
+      outer["AXChildren"] = [group] as NSArray
+      f.b["AXChildren"] = [outer] as NSArray
+      f.root["AXFocusedUIElement"] = f.b
+      var scene = Desktop.scan(f.scene)
+      scene.numberedSelection = 1
+      return (f, scene, outer, group, image, text)
+    }
+    for mode in 0..<5 {
+      let s = sample(editable: mode == 3)
+      let f = s.f
+      if mode == 1 { f.hit = s.icon }
+      if mode == 2 { f.hit = s.text }
+      if mode == 4 { f.button.actions = [] }
+      _ = try Desktop.execute(.click(1), s.scene, point: .zero)
+      let events =
+        mode == 4
+        ? ["leftMouseDown", "leftMouseUp"] : [mode == 3 ? "AXFocused:Next" : "AXPress:Next"]
+      check(f.events == events, "invoke the numbered target itself \(mode)")
+      check(f.hitPoints == [s.scene.targets[0].center], "one hit at the displayed center \(mode)")
+    }
+    let ordinary = sample()
+    var named = ordinary.scene
+    named.numberedSelection = nil
+    ordinary.f.hit = nil
+    _ = try Desktop.execute(.click(1), named, point: .zero)
+    check(
+      ordinary.f.events == ["AXPress:Next"] && ordinary.f.hitPoints.isEmpty,
+      "native named buttons keep their fast path")
+
+    // Even a direct window child must still be the same visible control.
+    for mode in 0..<5 {
+      let f = Fixture.reset()
+      var scene = Desktop.scan(f.scene)
+      scene.numberedSelection = 1
+      switch mode {
+      case 0: f.button["AXModal"] = NSNumber(value: true)
+      case 1: f.button["AXSubrole"] = "AXDialog" as NSString
+      case 2: f.button.pid = Fixture.pid - 1
+      case 3: f.hit = f.fieldB
+      default:
+        f.button["AXPosition"] = NSValue(point: CGPoint(x: 20, y: 20))
+        f.button["AXSize"] = NSValue(size: CGSize(width: 80, height: 30))
+      }
+      try blocked("changed direct child with identical center \(mode)", contains: "编号") {
+        try Desktop.execute(.click(1), scene, point: .zero)
+      }
+    }
+
+    // Preserve the old AX object, label, window, coordinates and even the
+    // old AXParent. Only the live parent's list exposes this replacement.
+    for mode in 0..<5 {
+      let s = sample()
+      let copy = AXUIElement("Next", role: "AXButton")
+      copy["AXWindow"] = s.f.b
+      switch mode {
+      case 0: s.f.hit = copy
+      case 1:
+        s.group["AXChildren"] = [copy] as NSArray
+        s.f.hit = copy
+      case 2: s.group["AXChildren"] = [copy] as NSArray
+      case 3: s.outer["AXChildren"] = [copy] as NSArray
+      default: s.f.b["AXChildren"] = [copy] as NSArray
+      }
+      try blocked("overlay or replacement at depth \(mode)", contains: "编号") {
+        try Desktop.execute(.click(1), s.scene, point: .zero)
+      }
+    }
+    for mode in 0..<16 {
+      let s = sample()
+      let f = s.f
+      f.hit = s.icon
+      switch mode {
+      case 0: f.hit = nil
+      case 1: s.icon.pid = Fixture.pid - 1
+      case 2: s.icon["AXWindow"] = f.a
+      case 3: s.icon["AXTopLevelUIElement"] = f.sheet
+      case 4: s.icon.actions = ["AXPress"]
+      case 5: s.icon["AXRole"] = "AXLink" as NSString
+      case 6: s.icon["AXProtectedContent"] = NSNumber(value: true)
+      case 7: s.group["AXModal"] = NSNumber(value: true)
+      case 8: s.outer.batchFailure = true
+      case 9: s.icon["AXParent"] = f.button
+      case 10: s.group["AXParent"] = nil
+      case 11: s.group["AXParent"] = s.group
+      case 12: f.button.actions = []  // physical clicks still require a direct hit
+      case 13: s.group.pid = 0
+      case 14: s.group["AXRole"] = "AXWindow" as NSString
+      default: s.group["AXChildren"] = f.errorField
+      }
+      try blocked("uncertain hit or unsafe ancestry \(mode)", contains: "编号") {
+        try Desktop.execute(.click(1), s.scene, point: .zero)
+      }
+    }
+    for mode in 0..<6 {
+      let s = sample(editable: mode == 1)
+      let f = s.f
+      if mode == 2 { f.button.actions = [] }
+      f.inspectHit = {
+        switch mode {
+        case 3: f.front = false
+        case 4: f.secure = true
+        case 5: f.button["AXPosition"] = NSValue(point: CGPoint(x: 55, y: 20))
+        default: f.button["AXTitle"] = "Delete" as NSString
+        }
+      }
+      try blocked("target changed during a numbered hit test \(mode)") {
+        try Desktop.execute(.click(1), s.scene, point: .zero)
+      }
+    }
+  }
+
+  func calculatorMetadata() throws {
+    let bundle = "com.apple.calculator"
+    func keypad() -> (host: Fixture, group: AXUIElement, display: AXUIElement, equals: AXUIElement)
+    {
+      let f = Fixture.reset()
+      let group = AXUIElement("Keypad", role: "AXGroup")
+      let display = AXUIElement("7+5", role: "AXStaticText")
+      let equals = AXUIElement("Equals", role: "AXButton")
+      equals["AXWindow"] = f.b
+      f.button["AXTitle"] = "Add" as NSString
+      group["AXChildren"] = [display, f.button, equals] as NSArray
+      f.b["AXChildren"] = [group] as NSArray
+      f.root["AXFocusedUIElement"] = f.b
+      return (f, group, display, equals)
+    }
+    let audit = keypad()
+    audit.display["AXHelp"] = audit.host.errorField
+    var context = audit.host.scene
+    context.bundle = bundle
+    let counters = try Desktop.keypadReadout(context)
+    check(counters["AXHelp"] == 2 && counters["initial_attributes"] == 1, "diagnostic field count")
+    check(counters["matches"] == 1 && counters["same"] == 1, "diagnostic second pass")
+    check(
+      counters["recheck_attributes"] == nil && audit.host.events.isEmpty, "read-only resolution")
+    let keys: Set<String> = [
+      "controls", "complete", "scan_us", "initial_attributes", "AXHelp", "matches", "verify_us",
+      "same",
+    ]
+    check(Set(counters.keys) == keys, "no UI values in diagnostic output")
+    func press(_ expected: ScanIssue?, afterScan: () -> Void = {}) throws -> Delivery {
+      var context = Fixture.current.scene
+      context.bundle = bundle
+      let scene = Desktop.scan(context)
+      check(scene.scanIssue == expected, "cause of the initial incomplete scan")
+      guard let action = try LocalizedButton.resolve("点击等号", bundle: bundle, targets: scene.targets)
+      else { fatalError("the calculator's Equals button should be visible") }
+      afterScan()
+      return try Desktop.execute(action, scene, point: .zero)
+    }
+    for status in [AXError.cannotComplete, .failure] {
+      for i in 0..<7 {
+        let sample = keypad()
+        let f = sample.host
+        f.fieldError = status
+        switch i {
+        case 0: sample.group["AXDescription"] = f.errorField
+        case 1: sample.display["AXHelp"] = f.errorField
+        case 2: sample.display["AXTitle"] = f.errorField
+        case 3: sample.equals["AXPlaceholderValue"] = f.errorField
+        case 4:
+          sample.equals["AXTitle"] = "   " as NSString
+          sample.equals["AXDescription"] = "Equals" as NSString
+          sample.equals["AXHelp"] = f.errorField
+        case 5: f.button["AXPosition"] = f.errorField
+        default: f.b["AXHelp"] = f.errorField
+        }
+        let receipt = try press(.attributes)
+        check(
+          receipt.route == "AXPress" && f.events == ["AXPress:Equals"],
+          "an unused field cannot hide an otherwise unique calculator button \(i)")
+      }
+    }
+
+    for field in ["AXChildren", "AXRole", "AXSubrole", "AXProtectedContent", "AXModal", "AXTitle"] {
+      let f = keypad().host
+      f.button[field] = f.errorField
+      // Never take this description if the higher-priority title could hide a duplicate.
+      f.button["AXDescription"] = "Add" as NSString
+      let issue: ScanIssue = ["AXChildren", "AXRole"].contains(field) ? .structure : .attributes
+      try blocked("essential field \(field)", contains: issue.rawValue) { try press(issue) }
+    }
+    for status in [AXError.apiDisabled, .invalidUIElement, .illegalArgument] {
+      let sample = keypad()
+      sample.host.fieldError = status
+      sample.display["AXHelp"] = sample.host.errorField
+      try blocked("global errors must not be ignored", contains: "属性") { try press(.attributes) }
+    }
+    for malformed in ["bad child list" as NSString, ["not an AX element"] as NSArray] as [AnyObject]
+    {
+      let sample = keypad()
+      sample.display["AXChildren"] = malformed
+      try blocked("invalid AXChildren is not an empty leaf", contains: "控件树") {
+        try press(.structure)
+      }
+    }
+    let duplicate = keypad()
+    duplicate.display["AXDescription"] = duplicate.host.errorField
+    try blocked("a literal alias still conflicts during the second pass", contains: "同名") {
+      try press(.attributes) { duplicate.host.button["AXTitle"] = "等号" as NSString }
+    }
+    for field in ["AXTitle", "AXEnabled", "AXWindow", "AXProtectedContent", "AXPosition"] {
+      let sample = keypad()
+      sample.host.inspectActions = {
+        sample.equals["AXDescription"] = "Equals" as NSString
+        sample.equals[field] = sample.host.errorField
+      }
+      try blocked("live verification cannot skip a required \(field)") { try press(nil) }
+    }
+  }
+
   func cancellation() async throws {
-    for mode in 0..<4 {
+    for mode in 0..<5 {
       try await Task {
         let f = Fixture.reset()
-        let scene = Desktop.scan(f.scene)
+        var scene = Desktop.scan(f.scene)
         let cancel = {
           withUnsafeCurrentTask { $0?.cancel() }
           return
@@ -562,8 +792,11 @@ private final class Checks {
           f.writable = false
           f.afterBatch = cancel
         case 2: f.inspectActions = cancel
-        default:
+        case 3:
           f.button.actions = []
+          f.inspectHit = cancel
+        default:
+          scene.numberedSelection = 1
           f.inspectHit = cancel
         }
         try self.blocked(
@@ -585,6 +818,8 @@ private enum GuardTests {
     try cases.clicks()
     try cases.windowAuthority()
     try cases.truncation()
+    try cases.numberedHitTesting()
+    try cases.calculatorMetadata()
     try await cases.cancellation()
     print("PASS \(cases.count) desktop guard checks using simulated macOS interfaces only")
   }

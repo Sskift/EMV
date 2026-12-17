@@ -136,6 +136,32 @@ private final class Suite {
   }
 
   @MainActor func speechReadAhead() async throws {
+    for dashboard in [true, false] {
+      for phrase in ["解释一下窗户为什么结露", "你能做什么", "别动", "列出所有应用"] {
+        check(
+          InitialRead.forTyped(
+            RequestRouter.classify(phrase), dashboard: dashboard, forcePlanner: false)
+            == .none, "no AX request for \(phrase)")
+      }
+      for phrase in [
+        "在计算器里点击数字七", "最小化当前窗口", "在文本编辑里跳转到文档末尾", "指向屏幕文字「本机示例」",
+        "全选", "回到文首", "向下滚动", "点击 3 号", "输入 EMV",
+      ] {
+        check(
+          InitialRead.forTyped(
+            RequestRouter.classify(phrase), dashboard: dashboard, forcePlanner: false)
+            == .window, "pin without a redundant control scan for \(phrase)")
+      }
+      for phrase in ["点击增加", "显示编号", "点击等号", "点一下搜索"] {
+        check(
+          InitialRead.forTyped(
+            RequestRouter.classify(phrase), dashboard: dashboard, forcePlanner: false)
+            == (dashboard ? .window : .controls), "target needs exactly one scan for \(phrase)")
+      }
+    }
+    check(
+      InitialRead.forTyped(.desktop("全选"), dashboard: false, forcePlanner: true) == .controls,
+      "explicit planner still needs the UI")
     let state = EarlyWindow<Simulation.Plan>()
     let original = RequestRouter.classify("在 Chrome 的「Beta」窗口里，点击")
     let corrected = RequestRouter.classify("在 Chrome 的「Beta」窗口里，点击刷新。")
@@ -150,7 +176,7 @@ private final class Suite {
       for _ in 0..<500 where ready < n { await Task.yield() }
       check(ready == n, "read happened once")
     }
-    for phrase in ["全选", "跳到文档末尾", "跳到文档开头"] {
+    for phrase in ["全选", "跳到文档末尾", "跳到文档开头", "跳转到文档开头", "跳转到文档末尾"] {
       let input = "在文本编辑的「EMV-verification-E9A4BCD2」窗口里，" + phrase
       let intent = RequestRouter.classify(input)
       check(SpokenWindow(intent)?.app == "文本编辑", "fixed named editor scope")
@@ -379,6 +405,76 @@ private final class Suite {
       fatalError("cancellation swallowed")
     } catch is CancellationError {
       check(cancel.events == [1], "cancellation stops batch")
+    }
+  }
+
+  func minimizedDocument() async throws {
+    let sim = Simulation()
+    sim.state.items = [Simulation.item(1, "Alpha")]
+    sim.afterSend = {
+      $0.state.focused = nil
+      $0.state.items[0].restoreOnly = true
+      $0.state.items[0].closable = false
+    }
+    check(try await sim.execute(sim.prepare(.minimize)).success, "same ID is now minimized")
+    let list = try sim.prepare(.list)
+    check(list.count == 1 && list.summary.contains("已最小化"), "list the minimized window")
+    for kind: WindowOperation in [
+      .close, .closeAll, .focus, .next, .previous, .zoom, .fullscreen, .minimize,
+    ] {
+      try await rejects("minimized auxiliary \(kind)") { _ = try sim.prepare(kind) }
+    }
+    try await rejects("cannot target minimized dialog by name") {
+      _ = try sim.prepare(.focus, title: "Alpha")
+    }
+    try await rejects("cannot click minimized dialog") {
+      _ = try sim.state.actionWindow(title: "Alpha", foreground: false)
+    }
+    let before = sim.state
+    let stale = try sim.prepare(.restore)
+    sim.state.items[0].restoreOnly = false
+    try await rejects("role changed before restore") { _ = try await sim.execute(stale) }
+    sim.state = before
+    var other = Simulation.item(2, "Beta")
+    other.minimized = true
+    sim.state.items.append(other)
+    try await rejects("two possible minimized windows") { _ = try sim.prepare(.restore) }
+    try await rejects("do not mix a minimized dialog into close all") {
+      _ = try sim.prepare(.closeAll)
+    }
+    check(sim.events == [1], "no other mutation")
+    sim.afterSend = {
+      $0.state.items[0].restoreOnly = false
+      $0.state.items[0].closable = true
+    }
+    check(try await sim.execute(sim.prepare(.restore, title: "Alpha")).success, "restore by title")
+    check(
+      sim.state.items[0].minimized == false && sim.state.items[1].minimized == true,
+      "restore targets the original window")
+    sim.state = before
+    sim.afterSend = nil
+    check(
+      try await sim.execute(sim.prepare(.restore)).success == false,
+      "needs ordinary document role after restore")
+  }
+
+  func pendingActivation() async throws {
+    for scenario in ["ok", "unfocused", "title", "wrong-window", "other-app", "sheet"] {
+      let sim = Simulation()
+      sim.afterSend = {
+        switch scenario {
+        case "unfocused": $0.state.focused = nil
+        case "title": $0.state.items[0] = Simulation.item(2, "Replaced")
+        case "wrong-window": $0.state.focused = 3
+        case "other-app": $0.front = 72
+        case "sheet": $0.state.modal = true
+        default: break
+        }
+        throw WindowRaisePending()
+      }
+      let result = try await sim.execute(sim.prepare(.focus, title: "Beta"))
+      check(result.success == (scenario == "ok"), "AXRaise needs actual focus \(scenario)")
+      check(sim.events == [2], "no retry on \(scenario)")
     }
   }
 
@@ -680,6 +776,8 @@ private enum WindowActionsTests {
     try await suite.stalePlan()
     try await suite.interrupted()
     try await suite.targetAndState()
+    try await suite.minimizedDocument()
+    try await suite.pendingActivation()
     try await suite.readOnlyAndLaunch()
     try await suite.documentSelection()
     try await suite.dashboardSelection()

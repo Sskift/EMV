@@ -8,6 +8,7 @@ import VoiceCore
 struct NumberSelection {
   let id: Int
   let action: Action
+  private let explicit: Bool
 
   init?(_ words: String) {
     guard let query = Router.query(words), let number = Router.number(query.label) else {
@@ -15,9 +16,33 @@ struct NumberSelection {
     }
     id = number
     action = query.click ? .click(number) : .point(number)
+    // A suggested badge must never reinterpret a command to press the digit
+    // itself, a quoted label, or an ordinal as permission to press the badge.
+    explicit = query.label.hasSuffix("号") && !words.contains(where: { "“”「」\"《》".contains($0) })
   }
 
-  func resolve(in old: Scene?, elapsed: Double, context: Scene) throws -> Scene {
+  /// Build a one-element view of the original scan. Preserve its window
+  /// checks and real ID, exclude all other items and never submit an action.
+  static func suggestion(_ action: Action, in scene: Scene, error: Problem) -> Scene? {
+    guard error.reason == .unverifiedControl, case .click(let n) = action, (1...160).contains(n),
+      scene.numberedSelection == nil, !scene.scanComplete, !scene.blockingSheet,
+      scene.window != nil,
+      let target = scene.targets.first(where: { $0.id == n }), target.role == "AXButton",
+      let node = scene.refs[n], !target.frame.isEmpty, scene.rect.contains(target.center),
+      !Router.requiresApproval(target.name), !Desktop.privateName(target.name),
+      scene.targets.filter({ $0.id == n }).count == 1
+    else { return nil }
+    var candidate = scene
+    candidate.targets = [target]
+    candidate.refs = [n: node]
+    candidate.checkedStates = [:]
+    return candidate
+  }
+
+  func resolve(in old: Scene?, elapsed: Double, context: Scene, suggested: Bool = false) throws
+    -> Scene
+  {
+    if suggested && !explicit { throw Problem("请核对位置，并说完整的「点击几号」。") }
     guard elapsed >= 0, elapsed < 10_000, var scene = old, scene.pid == context.pid,
       scene.bundle == context.bundle, let window = scene.window
     else { throw Problem("请先用 ⌃⌥N 显示编号，并在 10 秒内选择。") }

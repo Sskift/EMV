@@ -29,6 +29,16 @@ import VoiceCore
       return
     }
     switch args.first {
+    case "--calculator-inspect":
+      guard args.count == 1, AXIsProcessTrusted(),
+        UserDefaults.standard.bool(forKey: "desktopEnabled"),
+        let app = NSWorkspace.shared.frontmostApplication, TestUtility.calculator.matches(app)
+      else { throw Problem("请先启用桌面控制，并将系统计算器放到前台。") }
+      let context = Scene.front(app)
+      let data = try await Task.detached { try Desktop.keypadReadout(context) }.value
+      guard app == NSWorkspace.shared.frontmostApplication, TestUtility.calculator.matches(app)
+      else { throw Problem("计算器已不在前台。") }
+      print(try SpeechWire.encode(data))
     case "--named-editor-check":
       guard args.count == 1 else { throw Problem("此验证不接受额外参数。") }
       try await WorkflowTrial.namedEditor()

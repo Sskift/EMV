@@ -70,7 +70,10 @@ dispatch-cost: view-bench
 test-views: trial-bench sweep-turns pair-plan trace-trigger
 	python3 scripts/check-views.py $(if $(VIEW_SAMPLES),--samples "$(VIEW_SAMPLES)")
 
-.PHONY: test-replies test-windows test-miniwob test-desktop-results
+.PHONY: test-replies test-windows test-miniwob test-desktop-results test-calculator
+test-calculator:
+	bash Tests/CalculatorKeys/run.sh
+
 test-windows:
 	./scripts/check-windows.sh
 

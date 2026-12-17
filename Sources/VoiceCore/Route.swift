@@ -3,7 +3,14 @@ import Foundation
 
 public struct Problem: LocalizedError {
   public let errorDescription: String?
-  public init(_ text: String) { errorDescription = text }
+  /// A pre-dispatch inability to prove uniqueness is recoverable only via a
+  /// separate, explicit choice. Never treat an uncertain dispatch as retryable.
+  public enum Reason: Sendable { case unverifiedControl }
+  public let reason: Reason?
+  public init(_ text: String, reason: Reason? = nil) {
+    errorDescription = text
+    self.reason = reason
+  }
 }
 
 public enum Shortcut: String, CaseIterable, Sendable {
@@ -139,6 +146,10 @@ public enum Router {
     // Never infer the opposite direction from the previous action.
     bind("跳到文档开头|回到文档开头|移到文档开头|回到开头|跳到开头|跳到文首|回到文首|回到顶部顶部", .key(.top))
     bind("跳到文档末尾|移到文档末尾|回到文档末尾|移到末尾|跳到末尾|跳到文末|回到文末|回到最下面|回到底部底部", .key(.bottom))
+    // The recognizer can expand 跳到 into 跳转到. Only accept complete,
+    // direction-specific phrases; leave other misrecognitions untouched.
+    bind("跳转到文档开头|跳转到开头|跳转到文首", .key(.top))
+    bind("跳转到文档末尾|跳转到末尾|跳转到文末", .key(.bottom))
     bind("地址栏|定位地址栏|聚焦地址栏|把光标移到地址栏|选中地址栏|focus address bar", .key(.address))
     bind("全选|select all", .key(.selectAll))
     bind("复制|copy", .key(.copy))

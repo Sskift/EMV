@@ -168,7 +168,7 @@ struct Measurements {
     else { return false }
     return ButtonLab.names.contains(target.name) || target.name == ButtonLab.detailTitle
   }
-  private var numbered: Scene?
+  private var numbered: (scene: Scene, suggested: Bool)?
   private var namedTrial: EditorProof?
   private var labelClock: Double = 0
   private var end: Double?
@@ -341,7 +341,9 @@ struct Measurements {
       labText = ""
     }
   }
-  private func prepare(_ lab: Bool, observe: Bool = true) {
+  private func prepare(
+    _ lab: Bool, observe: Bool = true, typed: RequestIntent? = nil, forcePlanner: Bool = false
+  ) {
     invalidateCommand()
     utterance = UUID()
     invalidated = false
@@ -368,12 +370,18 @@ struct Measurements {
     pinned = nil
     if observe, let front = initial, !isLab, trusted {
       let fromDashboard = startingPID == getpid()
+      let read =
+        typed.map {
+          InitialRead.forTyped($0, dashboard: fromDashboard, forcePlanner: forcePlanner)
+        } ?? .controls
+      guard read != .none else { return }
       let first = Task.detached(priority: .userInitiated) {
         var focus = Desktop.scan(front, budget: 0)
         if fromDashboard { focus.requiredTitle = focus.scannedTitle }
         return focus
       }
       pinned = first
+      guard read == .controls else { return }
       observation = Task.detached(priority: .userInitiated) {
         let focus = await first.value
         if Task.isCancelled { return focus }
@@ -384,8 +392,9 @@ struct Measurements {
   func typed(_ text: String, lab: Bool = true, forcePlanner: Bool = false) {
     stop(silent: true, clearNumbers: false)
     refresh()
-    prepare(lab)
-    submit(text, forcePlanner: forcePlanner)
+    let intent = lab ? nil : RequestRouter.classify(text)
+    prepare(lab, typed: intent, forcePlanner: forcePlanner)
+    submit(text, forcePlanner: forcePlanner, typed: intent)
   }
   func start(live handsFree: Bool) {
     stop(silent: true, clearNumbers: false)
@@ -591,10 +600,14 @@ struct Measurements {
       showNumbers(scene)
     }
   }
-  private func showNumbers(_ scene: Scene) {
-    numbered = scene
+  private func showNumbers(_ scene: Scene, suggested: Bool = false) {
+    numbered = (scene, suggested)
     labelClock = Latency.now()
     overlay.number(scene.targets)
+    if suggested, let first = scene.targets.first {
+      message = "未点击。没能排除同名控件。请核对标记位置，正确的话在 10 秒内说「点击 \(first.id) 号」。"
+      return
+    }
     message = "请说「点击 2 号」"
     reply("已标出 \(scene.app) 的 \(scene.targets.count) 个控件。请在 10 秒内说出编号。", .action)
   }
@@ -669,7 +682,12 @@ struct Measurements {
       }
       refreshDuringSpeech(scene, turn: turn)
       let local: Action?
-      do { local = try Router.preview(text, in: scene.targets) } catch {
+      do {
+        local =
+          try Router.preview(text, in: scene.targets)
+          ?? (isLab
+            ? nil : LocalizedButton.resolve(text, bundle: scene.bundle, targets: scene.targets))
+      } catch {
         planning?.discard()
         overlay.clearDraft()
         return
@@ -692,7 +710,9 @@ struct Measurements {
       planning?.offer(text, in: scene, planner: planner)
     }
   }
-  private func submit(_ raw: String, forcePlanner: Bool = false, byVoice: Bool = false) {
+  private func submit(
+    _ raw: String, forcePlanner: Bool = false, byVoice: Bool = false, typed: RequestIntent? = nil
+  ) {
     let origin = Latency.now()
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else {
@@ -704,7 +724,7 @@ struct Measurements {
       stop()
       return
     }
-    let intent: RequestIntent = isLab ? .desktop(text) : RequestRouter.classify(text)
+    let intent: RequestIntent = isLab ? .desktop(text) : (typed ?? RequestRouter.classify(text))
     if intent == .stop {
       stop()
       return
@@ -808,11 +828,14 @@ struct Measurements {
         try Task.checkCancellation()
         guard command == id else { return }
         var scene = ctx
-        if !scoped && fast != nil, let pinned, trusted, !lab { scene = await pinned.value }
-        if fast == nil {
+        if !scoped && (fast != nil || screenRequest != nil), let pinned, trusted, !lab {
+          scene = await pinned.value
+        }
+        if fast == nil && screenRequest == nil {
           if let selection {
             scene = try selection.resolve(
-              in: numbered, elapsed: Latency.now() - labelClock, context: ctx)
+              in: numbered?.scene, elapsed: Latency.now() - labelClock, context: ctx,
+              suggested: numbered?.suggested == true)
           } else {
             if scoped {
               scene = ctx
@@ -845,7 +868,9 @@ struct Measurements {
         }
         overlay.clearLabels()
         numbered = nil
-        if !lab, fast == nil, let steps = try ExplicitSequence.parse(text) {
+        if !lab, fast == nil,
+          let steps = try ExplicitSequence.parse(text, bundle: scene.bundle, in: scene.targets)
+        {
           pending?.discard()
           try await runSequence(
             steps, initial: scene, drive: drive, id: id, fence: fence, ticket: ticket)
@@ -1036,8 +1061,9 @@ struct Measurements {
   private func checkSequence(
     _ steps: ExplicitSequence, at index: Int, initial: Scene, current: Scene
   ) throws {
-    guard initial.pid == current.pid, let before = initial.window, let now = current.window,
-      CFEqual(before, now)
+    guard initial.pid == current.pid, initial.bundle == current.bundle,
+      let before = initial.window, let now = current.window, CFEqual(before, now),
+      initial.scannedTitle == current.scannedTitle
     else { throw Problem("窗口已变化，多步操作停止。") }
     try steps.validateTransition(
       at: index, initial: initial.targets, initialChecked: initial.checkedStates,
@@ -1060,6 +1086,8 @@ struct Measurements {
       reply("准备在\(initial.app)执行 \(summary)。当前仅预览，打开「允许桌面控制」后重试。", .preview)
       return
     }
+    let changes = StepChanges(pid: initial.pid, window: initial.window)
+    defer { changes.stop() }
     var scene = initial
     var issued = 0
     for (index, item) in steps.steps.enumerated() {
@@ -1073,6 +1101,7 @@ struct Measurements {
       try TargetCheck.verify(Step(action), text: item.command, targets: scene.targets)
       message = "第 \(index + 1)/\(steps.steps.count) 步 · " + item.command
       reply("\(scene.app) · " + message, .intent)
+      let stamp = changes.revision
       try await perform(
         action, scene: scene, lab: false, drive: true, remote: false, id: id,
         inferred: false, forceReview: item.requiresApproval,
@@ -1083,20 +1112,31 @@ struct Measurements {
       guard item.selection || index < steps.steps.count - 1 else { break }
       // Always re-read the same window. Only observations may be retried,
       // never repeat a dispatch when a receipt is slow or ambiguous.
-      for delay in [18, 48, 100, 190] {
-        try await Task.sleep(for: .milliseconds(delay))
+      let check = item.selection ? index : index + 1
+      let appears = !scene.targets.contains { $0.token == Router.token(steps.steps[check].label) }
+      // Existing navigation controls can still be displayed on the previous
+      // page. Only wake early for a newly appearing control, an independently
+      // verifiable check state, or a bound keypad. Never skip the fresh scan.
+      let allowEarly = !item.requiresApproval && (item.selection || appears || steps.boundKeypad)
+      let updated: Scene? = try await changes.read(since: stamp, allowEarly: allowEarly) { last in
         try await validate(initial)
-        scene = await fresh(initial)
-        guard let before = initial.window, let after = scene.window, CFEqual(before, after) else {
+        let latest = await fresh(initial)
+        try Task.checkCancellation()
+        guard command == id, canDrive else { throw CancellationError() }
+        guard let before = initial.window, let after = latest.window, CFEqual(before, after),
+          latest.scannedTitle == initial.scannedTitle, !latest.blockingSheet
+        else {
           throw Problem("窗口已变化，多步操作停止。")
         }
-        let check = item.selection ? index : index + 1
         do {
-          let next = try steps.action(at: check, in: scene.targets, checked: scene.checkedStates)
-          if !item.selection || next == nil { break }
-          if delay == 190 { throw Problem("未能核实选项已经勾选，后续操作已停止。") }
-        } catch { if delay == 190 { throw error } }
+          let next = try steps.action(at: check, in: latest.targets, checked: latest.checkedStates)
+          if !item.selection || next == nil { return latest }
+          if last { throw Problem("未能核实选项已经勾选，后续操作已停止。") }
+        } catch { if last { throw error } }
+        return nil
       }
+      guard let updated else { throw Problem("未能核实下一步的控件状态，已停止。") }
+      scene = updated
       if item.selection {
         try checkSequence(steps, at: index, initial: initial, current: scene)
       }
@@ -1202,8 +1242,8 @@ struct Measurements {
           throw Problem("请回到练习区")
         }
         // Deliver the same AppKit action as a press, without NSButton's blocking animation.
-        draw(click: true, markPrevious: false)
         guard b.sendAction(b.action, to: b.target) else { throw Problem("练习控件未响应") }
+        draw(click: true, markPrevious: false)
       case .type(let s): labText = s
       case .scroll(let dy): labCount = max(0, labCount + (dy > 0 ? 1 : -1))
       default: break
@@ -1246,13 +1286,32 @@ struct Measurements {
         route += " · 启动"
       default:
         try namedTrial?.confirm(action, scene: scene)
-        let delivery = try await Desktop.dispatch(action, scene, point: position) {
-          draw(click: clicking, markPrevious: !shown)
+        // Moving is intent. Pulse only after the OS has acknowledged the
+        // attempt. A rejected target must never look like a completed click.
+        let delivery: Delivery
+        do {
+          delivery = try await Desktop.dispatch(action, scene, point: position) {
+            draw(markPrevious: !shown)
+          }
+        } catch let reason as Problem {
+          if !remote, !inferred, !needsClick, sequenceReview == nil, previousTarget == nil,
+            canDrive, command == id, !Task.isCancelled,
+            let suggestion = NumberSelection.suggestion(action, in: scene, error: reason)
+          {
+            try await validate(suggestion)
+            try Task.checkCancellation()
+            guard command == id, canDrive else { throw CancellationError() }
+            showNumbers(suggestion, suggested: true)
+            // The failure and the explicit follow-up are separate turns.
+            throw Problem(message)
+          }
+          throw reason
         }
         if let t = delivery.sent, command == id {
           recordFirstDispatch(
             t, remote: remote, reviewed: needsClick || needsText,
             exercise: practice?.processIdentifier == scene.pid)
+          if clicking && !Task.isCancelled { draw(click: true, markPrevious: false) }
         }
         route += " · " + delivery.route
       }

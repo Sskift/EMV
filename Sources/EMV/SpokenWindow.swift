@@ -1,6 +1,31 @@
 import Foundation
 import VoiceCore
 
+/// Typed requests already have a final intent. Pin enough context to detect
+/// replacement, but do not traverse the source app when resolveTarget will
+/// necessarily inspect the destination after activation.
+enum InitialRead {
+  case none, window, controls
+
+  static func forTyped(_ intent: RequestIntent, dashboard: Bool, forcePlanner: Bool) -> Self {
+    switch intent {
+    case .answer, .applications, .help, .clarify, .stop:
+      return .none
+    case .window:
+      return .window
+    case .desktop(let text, let app, _):
+      if dashboard || app != nil { return .window }
+      if !forcePlanner {
+        if (try? Router.route(text)) != nil || (try? RequestRouter.screenText(text)) != nil {
+          return .window
+        }
+        if let query = Router.query(text), Router.number(query.label) != nil { return .window }
+      }
+      return .controls
+    }
+  }
+}
+
 /// A partial may only select an already running app for a read of its window
 /// list. No control lookup, model request, screen capture or activation.
 struct SpokenWindow: Equatable {
@@ -13,7 +38,7 @@ struct SpokenWindow: Equatable {
       !ScreenText.isPrivate(phrase), !ScreenText.isPrivate(title ?? ""),
       !Router.requiresApproval(phrase),
       ["点击", "点一下", "单击", "指向", "click ", "point "].contains(where: phrase.lowercased().hasPrefix)
-        || ["全选", "跳到文档开头", "跳到文档末尾"].contains(Router.token(phrase)),
+        || ["全选", "跳到文档开头", "跳到文档末尾", "跳转到文档开头", "跳转到文档末尾"].contains(Router.token(phrase)),
       !["屏幕", "然后", "接着", "选择", "取消", "关闭"].contains(where: phrase.contains),
       (try? ExplicitSequence.parse(phrase)) == nil
     else { return nil }

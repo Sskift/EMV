@@ -163,6 +163,9 @@ struct ManagedWindow<ID: Hashable> {
   var minimized: Bool?
   var fullscreen: Bool?
   var closable = true
+  // Some AppKit documents lose AXStandardWindow when miniaturized. Until
+  // they return to the normal role, only allow listing and restoring them.
+  var restoreOnly = false
 
   var label: String {
     if title.isEmpty { return "未命名" }
@@ -187,14 +190,15 @@ struct WindowAnchor<ID: Hashable>: @unchecked Sendable {
 /// dialog. It is neither a document nor a valid target for close-all. Keep
 /// unknown, focused and main dialogs blocking, even for background apps.
 enum WindowRole: Equatable {
-  case standard, auxiliary, blocking
+  case standard, minimizedDialog, auxiliary, blocking
 
   static func classify(
-    role: String, subrole: String?, modal: Bool?, focused: Bool, main: Bool
+    role: String, subrole: String?, modal: Bool?, focused: Bool, main: Bool, minimized: Bool? = nil
   ) -> Self {
     if role == "AXSheet" || modal == true || subrole == "AXSystemDialog" { return .blocking }
     if subrole == "AXDialog" {
-      return role == "AXWindow" && modal == false && !focused && !main ? .auxiliary : .blocking
+      guard role == "AXWindow", modal == false, !focused, !main else { return .blocking }
+      return minimized == true ? .minimizedDialog : .auxiliary
     }
     return role == "AXWindow" && (subrole == nil || subrole == "AXStandardWindow")
       ? .standard : .auxiliary
@@ -229,6 +233,19 @@ struct WindowSnapshot<ID: Hashable> {
 
   func select(
     _ kind: WindowOperation, title: String?, foreground: Bool, anchor: WindowAnchor<ID>? = nil
+  ) throws -> [ManagedWindow<ID>] {
+    let selected = try candidates(kind, title: title, foreground: foreground, anchor: anchor)
+    guard
+      kind == .list
+        || selected.allSatisfy({
+          !$0.restoreOnly || (kind == .restore && $0.minimized == true)
+        })
+    else { throw Problem("有窗口在最小化后改变了类型，请先恢复该窗口并核对后再试。") }
+    return selected
+  }
+
+  private func candidates(
+    _ kind: WindowOperation, title: String?, foreground: Bool, anchor: WindowAnchor<ID>?
   ) throws -> [ManagedWindow<ID>] {
     if let anchor {
       guard title == nil, ![.list, .closeAll, .activate, .restore].contains(kind),
@@ -391,9 +408,12 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
     case .close: summary = "关闭 \(target) 的窗口"
     case .closeAll: summary = "关闭 \(name) 的全部 \(selected.count) 个普通窗口"
     case .list:
-      let names = selected.prefix(5).map { "「\($0.label)」" }.joined(separator: "、")
+      let names = selected.prefix(5).map {
+        "「\($0.label)」" + ($0.minimized == true ? "（已最小化）" : "")
+      }.joined(separator: "、")
+      let category = selected.contains(where: \.restoreOnly) ? "个窗口" : "个普通窗口"
       summary =
-        "\(name) 有 \(selected.count) 个普通窗口" + (names.isEmpty ? "" : "，" + names)
+        "\(name) 有 \(selected.count) " + category + (names.isEmpty ? "" : "，" + names)
         + (selected.count > 5 ? " 等" : "") + (before.modal ? "，另有对话框待处理" : "")
     }
     let currentWindow = title == nil && foreground && ![.activate, .list, .closeAll].contains(kind)
@@ -456,10 +476,12 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
           let current = try driver.snapshot(owner)
           guard !current.modal else { throw Problem("请先处理应用的对话框。") }
           guard let item = current.find(target.id), item.title == target.title,
+            item.restoreOnly == target.restoreOnly,
+            !item.restoreOnly || (kind == .restore && item.minimized == true),
             current.matches(pending),
             !(tracksFocus && completed == 0 && current.focused != before.focused)
           else { throw Problem("窗口或标题已变化，请重新发出指令。") }
-          if kind == .focus && requestedTitle == nil
+          if (kind == .focus && requestedTitle == nil || kind == .restore)
             && item.minimized != target.minimized
           {
             throw Problem("切换前目标窗口的最小化状态已变化。")
@@ -477,7 +499,16 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
             return .init(message: "窗口已经处于所需状态。", sent: nil, completed: 1, total: 1)
           }
           try Task.checkCancellation()
-          try driver.send(kind, to: item, in: owner, markSent: markSent)
+          do {
+            try driver.send(kind, to: item, in: owner, markSent: markSent)
+          } catch is WindowRaisePending {
+            // Some apps activate the requested document but do not
+            // implement AXRaise. Only an actual focus readback can settle
+            // this. Never send a second raise or assume activation succeeded.
+            guard sent != nil, [.focus, .next, .previous].contains(kind) else {
+              throw Problem("无法核实切换请求，已停止。")
+            }
+          }
           var changed = false
           pending.removeValue(forKey: item.id)
           let duration =
@@ -506,8 +537,9 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
                 throw Problem("窗口标题已变化，无法核实目标。")
               }
               return driver.front == pid && after.focused == item.id && observed.minimized != true
-            case .minimize: return observed.minimized == true
+            case .minimize: return observed.title == item.title && observed.minimized == true
             case .restore:
+              guard observed.title == item.title, !observed.restoreOnly else { return false }
               return item.minimized == true
                 ? observed.minimized == false : observed.fullscreen == false
             case .fullscreen: return observed.fullscreen == true
@@ -578,6 +610,8 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
 struct WindowReadInProgress: LocalizedError {
   var errorDescription: String? { "窗口正在变化或应用未及时响应，请稍后重试。" }
 }
+
+struct WindowRaisePending: Error {}
 
 private struct MacWindows: WindowDriver {
   typealias ID = AXUIElement
@@ -770,22 +804,23 @@ private struct MacWindows: WindowDriver {
           "AXPosition", "AXSize", "AXCloseButton", "AXFocused", "AXMain",
         ])
       guard let role = fields[0] as? String else { throw Problem("无法确认窗口类型。") }
-      switch WindowRole.classify(
+      let classification = WindowRole.classify(
         role: role, subrole: fields[1] as? String, modal: fields[2] as? Bool,
         focused: focus == window || fields[9] as? Bool == true,
-        main: main == window || fields[10] as? Bool == true)
-      {
+        main: main == window || fields[10] as? Bool == true, minimized: fields[4] as? Bool)
+      switch classification {
       case .blocking:
         snapshot.modal = true
         continue
       case .auxiliary: continue
-      case .standard: break
+      case .standard, .minimizedDialog: break
       }
       snapshot.items.append(
         ManagedWindow(
           id: window, title: fields[3] as? String ?? "", frame: frame(fields[6], fields[7]),
           minimized: fields[4] as? Bool, fullscreen: fields[5] as? Bool,
-          closable: element(fields[8]) != nil))
+          closable: classification == .standard && element(fields[8]) != nil,
+          restoreOnly: classification == .minimizedDialog))
     }
     if let focus, snapshot.find(focus) == nil { snapshot.modal = true }
     return snapshot
@@ -795,7 +830,9 @@ private struct MacWindows: WindowDriver {
     _ kind: WindowOperation, to item: ManagedWindow<ID>, in owner: WindowOwner,
     markSent: () throws -> Void
   ) throws {
-    guard AXIsProcessTrusted(), isCurrent(owner), belongs(item.id, to: owner) else {
+    guard AXIsProcessTrusted(), isCurrent(owner), belongs(item.id, to: owner),
+      !item.restoreOnly || (kind == .restore && item.minimized == true)
+    else {
       throw Problem("权限或目标应用已变化。")
     }
     let window = item.id
@@ -813,8 +850,11 @@ private struct MacWindows: WindowDriver {
       try bringForward(owner, markSent: markSent)
       try Task.checkCancellation()
       try markSent()
-      guard AXUIElementPerformAction(window, "AXRaise" as CFString) == .success else {
-        throw Problem("应用未将指定窗口置顶。")
+      switch AXUIElementPerformAction(window, "AXRaise" as CFString) {
+      case .success: break
+      case .actionUnsupported, .notImplemented, .cannotComplete, .failure:
+        throw WindowRaisePending()
+      default: throw Problem("应用未将指定窗口置顶。")
       }
     case .minimize: try set("AXMinimized", true)
     case .restore:

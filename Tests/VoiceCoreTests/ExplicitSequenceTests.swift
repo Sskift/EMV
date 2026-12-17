@@ -181,4 +181,92 @@ func checkExplicitSequence() throws {
       at: 1, initial: targets, initialChecked: [:],
       current: targets + [moved], checked: [:], sameElement: unchanged))
 
+  try checkCalculatorSequence()
+}
+
+private func checkCalculatorSequence() throws {
+  let bundle = "com.apple.calculator"
+  func button(_ id: Int, _ title: String) -> Target { Target(id, title, "AXButton", .zero) }
+  // The title "7" is not overlay number seven.
+  let keys = [
+    button(10, "7"), button(7, "9"), button(9, "Add"), button(15, "5"), button(20, "Equals"),
+  ]
+  func bind(_ text: String, in targets: [Target], app: String) throws -> ExplicitSequence {
+    guard case .desktop(let phrase, "计算器", nil) = RequestRouter.classify("在计算器里" + text),
+      let plan = try ExplicitSequence.parse(phrase, bundle: app, in: targets)
+    else { throw Problem("没有得到明确的按键序列") }
+    try plan.preflight(in: targets, checked: [:])
+    return plan
+  }
+  for phrase in [
+    "点击等号按钮", "点击按钮等号", "点击等于号", "点等号键", "点击=", "点击 ＝", "点一下等于",
+  ] {
+    equal(RequestRouter.classify("在计算器里" + phrase), .desktop(phrase, app: "计算器"))
+    equal(try LocalizedButton.resolve(phrase, bundle: bundle, targets: keys), .click(20))
+    isNil(try LocalizedButton.resolve(phrase, bundle: "com.apple.Safari", targets: keys))
+    let sequence = try bind("点击数字七，然后" + phrase, in: keys, app: bundle)
+    equal(try sequence.action(at: 0, in: keys, checked: [:]), .click(10))
+    equal(try sequence.action(at: 1, in: keys, checked: [:]), .click(20))
+  }
+  for phrase in ["点击七", "点击数字七号", "点击等号链接", "点击“等号”", "别点等号", "点击等号？", "点击等号或加号"] {
+    isNil(try LocalizedButton.resolve(phrase, bundle: bundle, targets: keys))
+  }
+  equal(try LocalizedButton.resolve("指向等号键", bundle: bundle, targets: keys), .point(20))
+  equal(try LocalizedButton.resolve("点等号", bundle: bundle, targets: [button(3, "＝")]), .click(3))
+  let equalKey = keys.last!
+  let alternate = button(3, "等于")
+  expectError(try LocalizedButton.resolve("点等号", bundle: bundle, targets: keys + [alternate]))
+  let phrase = "先点击数字七，再点击加号，然后点击数字五，再点击等号"
+  let plan = try bind(phrase, in: keys, app: bundle)
+  equal(plan.steps.map(\.command), ["点击数字七", "点击加号", "点击数字五", "点击等号"])
+  let moved = [button(31, "Equals"), button(33, "5"), button(34, "7"), button(35, "Add")]
+  for (index, pair) in [(10, 34), (9, 35), (15, 33), (20, 31)].enumerated() {
+    var called = false
+    try plan.validateTransition(
+      at: index, initial: keys, initialChecked: [:], current: moved, checked: [:]
+    ) { old, new in
+      called = true
+      return old == pair.0 && new == pair.1
+    }
+    yes(called)
+    equal(try plan.action(at: index, in: moved, checked: [:]), .click(pair.1))
+    expectError(
+      try plan.validateTransition(
+        at: index, initial: keys, initialChecked: [:], current: moved, checked: [:],
+        sameElement: { _, _ in false }))
+  }
+  // Neither the English name nor its translated aliases are a navigation
+  // exception. Validate later steps before starting and at every transition.
+  let missing = Array(keys.dropLast())
+  for bad in [
+    missing, keys + [alternate], keys + [button(2, "Equals")], keys + [button(20, "Other")],
+    missing + [alternate], missing + [Target(20, "Equals", "AXLink", .zero)],
+  ] {
+    expectError(try plan.preflight(in: bad, checked: [:]))
+    expectError(try plan.action(at: 3, in: bad, checked: [:]))
+    expectError(
+      try plan.validateTransition(
+        at: 3, initial: keys, initialChecked: [:], current: bad, checked: [:],
+        sameElement: { _, _ in true }))
+  }
+  expectError(try bind(phrase, in: missing, app: bundle))
+  expectError(try bind(phrase, in: keys + [alternate], app: bundle))
+  expectError(try bind(phrase, in: keys, app: "com.google.Chrome"))
+  for text in [
+    "点击数字七，然后点击数字7", "点击等号，再点击等于号", "点击等号，再点击=",
+    "点击「数字七」，再点击等号", "点击数字七，再点击“等号”", "点击数字七，再点击等号链接",
+    "点击数字七，再点击发送", "点击数字七，再点击显示侧边栏", "点击数字七，再点击等号，不对",
+    "点击数字七，再点击不存在", "点击七，再点击等号", "勾选提醒并点击等号",
+  ] {
+    expectError(
+      try bind(text, in: keys + [button(30, "发送"), button(32, "Show Sidebar")], app: bundle))
+  }
+  let unbound = try ExplicitSequence.parse("点击Add，然后点击=")!
+  let website = [button(2, "Add"), button(3, "=")]
+  expectError(try unbound.preflight(in: website, checked: [:]))
+  expectError(try unbound.action(at: 0, in: website, checked: [:]))
+  expectError(try ExplicitSequence.parse("点击Add，然后点击=", bundle: "com.apple.Safari", in: website))
+  // Quoted actions in an ordinary app remain literal.
+  let literal = try ExplicitSequence.parse("点击「Add」，再点击「Equals」", bundle: "app", in: keys)!
+  equal(try literal.action(at: 1, in: [equalKey], checked: [:]), .click(20))
 }
