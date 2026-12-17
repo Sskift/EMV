@@ -2,6 +2,39 @@ import Foundation
 import VoiceCore
 
 func checkChineseCommands() throws {
+  for phrase in ["跳到文档开头", "回到文档开头", "回到顶部，顶部。", "跳到文首"] {
+    equal(try Router.route(phrase), .key(.top))
+  }
+  for phrase in ["跳到文档末尾", "移到文档末尾", "回到底部，底部。", "跳到文末"] {
+    equal(try Router.route(phrase), .key(.bottom))
+  }
+  for phrase in ["不要跳到文档末尾", "跳到文档开头，不对，算了"] {
+    equal(try Router.route(phrase), .stop)
+  }
+  let keys = [
+    Target(10, "7", "AXButton", .zero), Target(9, "Add", "AXButton", .zero),
+    Target(3, "Point", "AXButton", .zero), Target(6, "Show Sidebar", "AXButton", .zero),
+    Target(1, "Equals", "AXButton", .zero), Target(7, "9", "AXButton", .zero),
+  ]
+  func button(_ text: String, _ bundle: String = "com.apple.calculator", _ list: [Target]? = nil)
+    throws -> Action?
+  {
+    try LocalizedButton.resolve(text, bundle: bundle, targets: list ?? keys)
+  }
+  equal(try button("点击数字七"), .click(10))
+  equal(try button("点击数字7"), .click(10))
+  equal(try button("指向加号"), .point(9))
+  equal(try button("点击小数点"), .click(3))
+  equal(try button("点击等号"), .click(1))
+  equal(try button("点击显示侧边栏", "com.example.viewer"), .click(6))
+  for phrase in ["点击七", "点击7号", "不要点击数字七", "点击数字七，不对，算了", "点击「加号」", "点击数字七和九", "点击删除"] {
+    isNil(try button(phrase))
+  }
+  isNil(try button("点击加号", "com.example.viewer"))
+  isNil(try button("点击数字七", "com.apple.calculator", [Target(1, "7", "AXLink", .zero)]))
+  isNil(try button("点击加号", "com.apple.calculator", keys + [Target(11, "加号", "AXButton", .zero)]))
+  expectError(
+    try button("点击加号", "com.apple.calculator", keys + [Target(11, "Add", "AXButton", .zero)]))
   let targets = [
     Target(1, "搜索", "AXButton", .zero), Target(2, "帮助中心", "AXLink", .zero),
     Target(3, "首页", "AXTab", .zero), Target(4, "取消", "AXButton", .zero),

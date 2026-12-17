@@ -1,8 +1,8 @@
-# 在 macOS 上复查 0.6.1
+# 在 macOS 上复查 0.6.1 和 0.6.2
 
 ## 从原始数据重算
 
-`make test-desktop-results test-miniwob` 离线复核两个 CSV、相同声音配对、时间戳、网页奖励和中文回归。无需账号，不会打开应用。指标定义和限制见[安装版实测](../../docs/desktop-06.md)。
+`make test-desktop-results test-miniwob` 离线复核逐条 CSV、相同声音配对、时间戳、网页奖励和中文回归。无需账号，不会打开应用。指标定义和限制见[安装版实测](../../docs/desktop-06.md)。
 
 要重新生成合成录音，安装 ffmpeg，并在 macOS 准备 Tingting、Eddy（普通话）、Meijia 系统语音。下面的命令用本机「say」写音频文件，裁去尾部静音，不播放、不录音、不调用 EMV 或任何网络服务。它会把 16 kHz 单声道、小端 PCM16 与每项 SHA-256 比较。系统音色和 ffmpeg 版本可能影响字节。
 
@@ -44,6 +44,12 @@ open -n -g -W --stdout "$run_dir/editor.ndjson" --stderr "$run_dir/editor.err" \
 ```
 
 输入与结果对照见 [voice.csv](../../docs/data/desktop-06/voice.csv)。`utility` 是预期的系统应用标识，`verified` 还要求状态变化和派发回执。`not-sent` 代表没有确认成功的派发记录，后台可能已经创建进程。`rejected` 表示诊断未接受识别结果或目标变化。只判断语义的 `classified` 不能计入实际完成率。诊断模式的应用限定清单不会限制普通主界面。
+
+### 选区与按钮回执的评分
+
+`editor.csv` 是初始两组音频的原始目标。旧版 `verified` 仅保证动作符合系统识别到的口令，须再次和原始目标比对。`unchanged`、方向相反、没有通过路由的条目保留在分母。0.6.2 起，临时文档还输出 `document_length`、`before_location`、`before_length`、`after_location`、`after_length`。全选对应 (0, N)，文末对应 (N, 0)，文首对应 (0, 0)。所有坐标只来自本次诊断自己创建的固定文本。
+
+独立控件回执用 `--native-replay`，只接受由该进程启动的子窗口。0.6.1 的三条使用 `EMV_TEST_STRATEGY=predict` 和 `EMV_TEST_DIAGNOSTICS=1`，按 Tingting、Eddy、Meijia 的顺序传入 `*-count.pcm`。同一次会话可学习前一条短语。该诊断会调用付费语音和推理服务。原始记录中 `model_start_from_final_ms` 和 `model_end_from_final_ms` 为负数代表发生在定稿前。屏幕动作的发送和对方收到是两次独立计时，未执行时两项均应空白。
 
 ## 可选的固定网页和百炼对照
 

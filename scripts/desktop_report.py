@@ -6,7 +6,12 @@ import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1] / "docs" / "data"
+REPO = Path(__file__).resolve().parents[1]
+ROOT = REPO / "docs" / "data"
+EDITOR_FIXTURES = REPO / "Tests" / "LiveVerification" / "editor.csv"
+EDITOR_COMMANDS = {"select": "全选", "bottom": "回到底部", "top": "回到顶部"}
+EDITOR_BATCHES = ("editone", "editlive")
+EDITOR_OUTCOMES = ("verified-correct", "verified-wrong", "unchanged", "rejected")
 UTILITIES = {
     "clock": "com.apple.clock", "clock2": "com.apple.clock",
     "calc": "com.apple.calculator", "calculator": "com.apple.calculator",
@@ -23,7 +28,7 @@ def read(path):
     with (ROOT / path).open(encoding="utf-8", newline="") as source:
         rows = list(csv.DictReader(source))
     if not rows or any(None in row or None in row.values() for row in rows):
-        raise ValueError("Missing field or invalid columns in " + path)
+        raise ValueError(f"Missing field or invalid columns in {path}")
     return rows
 
 
@@ -58,11 +63,13 @@ def validate_voice(rows):
             check(UTILITIES.get(row["role"]) == row["utility"], ref)
         if status == "verified" and row["role"] in UTILITIES:
             check(row["utility"] and "WindowOperation.activate" in row["route"], ref)
-        if status == "verified" or any(k in ms for k in DISPATCH):
+        observed = status == "verified" or (batch in EDITOR_BATCHES and status == "unchanged")
+        if observed or any(k in ms for k in DISPATCH):
+            check(all(k in ms for k in DISPATCH), ref)
             check(abs(ms["voiced_to_send_ms"] - ms["asr_ms"] - ms["final_to_send_ms"]) < .002, ref)
             check(abs(ms["start_to_send_ms"] - ms["voiced_ms"] - ms["voiced_to_send_ms"]) < .002, ref)
-        if status == "verified":
-            check(ms["voiced_to_observed_ms"] >= ms["voiced_to_send_ms"], ref)
+        if observed:
+            check(ms.get("voiced_to_observed_ms", -1) >= ms["voiced_to_send_ms"], ref)
         if status in {"answered", "rejected", "classified"}:
             check(not any(k in ms for k in DISPATCH) and not row["utility"], ref)
         if status == "answered":
@@ -93,6 +100,64 @@ def matrix(rows, roles):
     return {r["pcm_sha256"]: r for r in rows}
 
 
+def editor_trials(groups):
+    """Pair each run to its original PCM, independently of ASR and dispatch."""
+    fixtures = read(EDITOR_FIXTURES)
+    originals = matrix(fixtures, EDITOR_COMMANDS)
+    check(len(originals) == 9, "duplicate editor fixture")
+    for fixture in fixtures:
+        check(EDITOR_COMMANDS[fixture["role"]] == fixture["input"], "editor fixture command")
+    trials = {}
+    for name in EDITOR_BATCHES:
+        rows = groups.get(name, [])
+        check(matrix(rows, EDITOR_COMMANDS).keys() == originals.keys(), name)
+        trials[name] = []
+        previous = None
+        for index, (row, fixture) in enumerate(zip(rows, fixtures)):
+            ref = (name, index)
+            check(row["index"] == str(index) and row["batch"] == name and not row["utility"], ref)
+            check(all(row[k] == fixture[k] for k in ("role", "voice", "input", "pcm_sha256")), ref)
+            status = row["status"]
+            check(status in ("rejected", "unchanged", "verified") and row["route"], ref)
+            selection = None
+            outcome = status
+            if status == "rejected":
+                check(not any(row[k] for k in (*DISPATCH, "voiced_to_observed_ms")), ref)
+            else:
+                # WorkflowTrial verifies the AX range for the recognized shortcut.
+                # The CSV retains this verdict, not independent raw CFRange values.
+                text = row["transcript"].strip()
+                selection = next((k for k, cmd in EDITOR_COMMANDS.items()
+                                  if text in (cmd, cmd + "。", cmd + ".")), None)
+                check(selection is not None, ref)
+                command = EDITOR_COMMANDS[selection]
+                check(row["route"] == f'desktop("{command}", app: nil, title: nil)', ref)
+                if previous is not None:
+                    check((status == "unchanged") == (selection == previous), ref)
+                if status == "verified":
+                    outcome = "verified-correct" if selection == fixture["role"] else "verified-wrong"
+            previous = selection
+            trials[name].append(dict(row, selection=selection, outcome=outcome))
+    return trials
+
+
+def report_editor(groups):
+    trials = editor_trials(groups)
+    for name, rows in trials.items():
+        report(name, rows, lambda r: r["outcome"] == "verified-correct",
+               ("asr_ms", *DISPATCH, "voiced_to_observed_ms"))
+        counts = Counter(row["outcome"] for row in rows)
+        print(" ", {k: counts[k] for k in EDITOR_OUTCOMES})
+        for row in rows:
+            print(f"  {row['index']} {row['voice']} {row['input']} → {row['transcript']} "
+                  f"selection={row['selection'] or '-'} {row['outcome']}")
+    gaps = [float(b["voiced_to_send_ms"]) - float(a["voiced_to_send_ms"])
+            for a, b in zip(*(trials[name] for name in EDITOR_BATCHES))
+            if a["outcome"] == b["outcome"] == "verified-correct"]
+    delta = f"{statistics.median(gaps):+.3f} ms" if gaps else "n/a"
+    print(f"Editor matched correct changes {len(gaps)}/9, median hands-free minus hold {delta}")
+
+
 def voice():
     groups = validate_voice(read("desktop-06/voice.csv"))
     paired = []
@@ -120,11 +185,50 @@ def voice():
     matrix(repeat, ["voiceChrome"])
     check(all(r["status"] == "classified" for r in repeat), "classify only")
     print("Chrome target", sum('closeAll, app: Optional("Chrome")' in r["route"] for r in repeat), "/ 3")
-    for name in ("editone", "editlive"):
-        if name in groups:
-            matrix(groups[name], ["select", "bottom", "top"])
-            report(name, groups[name], lambda r: r["status"] == "verified",
-                   ("asr_ms", *DISPATCH, "voiced_to_observed_ms"))
+    report_editor(groups)
+
+
+def installed_checks():
+    """Separate late verification from the original balanced voice cohorts."""
+    rows = read("desktop-06/native.csv")
+    check(len(rows) == 3 and {r["voice"] for r in rows} == VOICES, "native voices")
+    accepted = []
+    for i, r in enumerate(rows):
+        ref = ("native", i)
+        check(r["index"] == str(i) and r["build"] == "0.6.1" and
+              r["input"] == "帮我把计数器清零" and r["role"] == "count", ref)
+        check(r["method"] == "deepseek" and r["strategy"] == "predict", ref)
+        check(re.fullmatch("[a-f0-9]{64}", r["pcm_sha256"]), ref)
+        ms = {k: float(v) for k, v in r.items() if k.endswith("_ms") and v}
+        check(all(math.isfinite(v) and (v >= 0 or k.endswith("_from_final_ms"))
+                  for k, v in ms.items()), ref)
+        check(0 < ms["first_partial_ms"] <= ms["audio_ms"] + ms["asr_ms"], ref)
+        check(r["route"] in {"AXPress", "rejected"} and 0 <= int(r["drafts"]) <= 2, ref)
+        if "plan_ms" in ms:
+            check(0 < ms["model_first_ms"] <= ms["plan_ms"], ref)
+            check(abs(ms["model_end_from_final_ms"] - ms["model_start_from_final_ms"]
+                      - ms["plan_ms"]) < .002, ref)
+        if r["route"] == "AXPress":
+            check(r["action"] == "点击 重置" and r["text"].rstrip("。") == r["input"], ref)
+            check(ms["send_to_receive_ms"] > 0 and ms["plan_wait_ms"] <= ms["final_to_send_ms"], ref)
+            check(abs(ms["audio_ms"] + ms["asr_ms"] + ms["final_to_send_ms"]
+                      - ms["start_to_send_ms"]) < .002, ref)
+            check(0 <= ms["start_to_send_ms"] - ms["voiced_to_send_ms"] <= ms["audio_ms"], ref)
+            accepted.append(r)
+        else:
+            check(not any(r[k] for k in (*DISPATCH, "send_to_receive_ms", "tail_to_draw_ms")), ref)
+    print("Cross-process fixture reset receipts", len(accepted), "/", len(rows))
+    answers = read("desktop-06/answer-062.csv")
+    check(len(answers) == 1, "answer smoke count")
+    answer = answers[0]
+    check(answer["index"] == "0" and answer["build"] == "0.6.2"
+          and answer["role"] == "math" and answer["input"] == "二十三加四十八等于多少"
+          and answer["route"] == "answer" and answer["status"] == "answered"
+          and answer["answer"].replace(" ", "").strip("。") == "23+48=71", "answer smoke result")
+    check(0 < float(answer["model_first_ms"]) <= float(answer["model_total_ms"])
+          and float(answer["asr_ms"]) + float(answer["model_first_ms"])
+          <= float(answer["voiced_to_reply_ms"]), "answer smoke time")
+    print("Installed 0.6.2 answer smoke", answer["voiced_to_reply_ms"], "ms")
 
 
 def cloud():
@@ -167,4 +271,5 @@ def cloud():
 
 if __name__ == "__main__":
     voice()
+    installed_checks()
     cloud()

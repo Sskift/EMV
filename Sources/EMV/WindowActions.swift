@@ -179,6 +179,25 @@ struct WindowAnchor<ID: Hashable>: @unchecked Sendable {
   let title: String
 }
 
+/// AXDialog describes a presentation, not whether it blocks the application.
+/// A macOS sharing indicator may be listed next to a document as a nonmodal
+/// dialog. It is neither a document nor a valid target for close-all. Keep
+/// unknown, focused and main dialogs blocking, even for background apps.
+enum WindowRole: Equatable {
+  case standard, auxiliary, blocking
+
+  static func classify(
+    role: String, subrole: String?, modal: Bool?, focused: Bool, main: Bool
+  ) -> Self {
+    if role == "AXSheet" || modal == true || subrole == "AXSystemDialog" { return .blocking }
+    if subrole == "AXDialog" {
+      return role == "AXWindow" && modal == false && !focused && !main ? .auxiliary : .blocking
+    }
+    return role == "AXWindow" && (subrole == nil || subrole == "AXStandardWindow")
+      ? .standard : .auxiliary
+  }
+}
+
 struct WindowSnapshot<ID: Hashable> {
   var items: [ManagedWindow<ID>]
   var focused: ID?
@@ -666,8 +685,10 @@ private struct MacWindows: WindowDriver {
     guard AXIsProcessTrusted() else { throw Problem("请先在系统设置中允许 EMV 使用辅助功能。") }
     guard isCurrent(owner), let pid = owner.pid else { throw Problem("应用已变化，无法确认窗口。") }
     let root = AXUIElementCreateApplication(pid)
-    let a = try attributes(root, ["AXWindows", "AXFocusedWindow", "AXMainWindow"])
-    let focus = element(a[1]) ?? element(a[2])
+    let a = try attributes(
+      root, ["AXWindows", "AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement"])
+    let main = element(a[2])
+    let focus = element(a[1]) ?? main
     let windows: [ID]
     if let listed = a[0] as? [ID] {
       windows = listed
@@ -682,6 +703,25 @@ private struct MacWindows: WindowDriver {
       windows = []
     }
     var snapshot = WindowSnapshot<ID>(items: [], focused: focus)
+    // A save sheet can be attached to a window without being a separate
+    // AXWindows entry. AXWindow still names the parent in this case.
+    if let active = element(a[3]), belongs(active, to: owner), active != focus {
+      func blocking(_ state: [AnyObject]) -> Bool {
+        guard let role = state[0] as? String else { return false }
+        return WindowRole.classify(
+          role: role, subrole: state[1] as? String, modal: state[2] as? Bool,
+          focused: true, main: false) == .blocking
+      }
+      let properties = ["AXRole", "AXSubrole", "AXModal"]
+      let state = try attributes(active, properties + ["AXTopLevelUIElement"])
+      if blocking(state) {
+        snapshot.modal = true
+      } else if let top = element(state[3]), top != focus, top != main, top != active,
+        belongs(top, to: owner)
+      {
+        snapshot.modal = blocking(try attributes(top, properties))
+      }
+    }
     var seen = Set<ID>()
     for window in windows {
       guard belongs(window, to: owner), seen.insert(window).inserted else {
@@ -691,17 +731,20 @@ private struct MacWindows: WindowDriver {
         window,
         [
           "AXRole", "AXSubrole", "AXModal", "AXTitle", "AXMinimized", "AXFullScreen",
-          "AXPosition", "AXSize", "AXCloseButton",
+          "AXPosition", "AXSize", "AXCloseButton", "AXFocused", "AXMain",
         ])
       guard let role = fields[0] as? String else { throw Problem("无法确认窗口类型。") }
-      let subrole = fields[1] as? String
-      if role == "AXSheet" || fields[2] as? Bool == true
-        || subrole == "AXDialog" || subrole == "AXSystemDialog"
+      switch WindowRole.classify(
+        role: role, subrole: fields[1] as? String, modal: fields[2] as? Bool,
+        focused: focus == window || fields[9] as? Bool == true,
+        main: main == window || fields[10] as? Bool == true)
       {
+      case .blocking:
         snapshot.modal = true
         continue
+      case .auxiliary: continue
+      case .standard: break
       }
-      guard role == "AXWindow", subrole == "AXStandardWindow" || subrole == nil else { continue }
       snapshot.items.append(
         ManagedWindow(
           id: window, title: fields[3] as? String ?? "", frame: frame(fields[6], fields[7]),

@@ -2,7 +2,6 @@
 import argparse
 import csv
 import hashlib
-import itertools
 import re
 import subprocess
 import tempfile
@@ -33,14 +32,16 @@ def main():
     parser.add_argument("new_directory", type=Path)
     args = parser.parse_args()
     items = {}
-    with SOURCE.open(encoding="utf8", newline="") as source, \
-            Path(__file__).with_name("editor.csv").open(encoding="utf8", newline="") as editor:
-        for row in itertools.chain(csv.DictReader(source), csv.DictReader(editor)):
-            key = row["voice"][:2] + "-" + row["role"]
-            if row["voice"] not in VOICES or not re.fullmatch("[A-Za-z]+-[A-Za-z0-9]+", key):
-                raise ValueError("Unknown fixture")
-            if items.setdefault(key, row)["pcm_sha256"] != row["pcm_sha256"]:
-                raise ValueError("Inconsistent input across runs")
+    for table in [SOURCE, Path(__file__).with_name("editor.csv"),
+                  SOURCE.with_name("native.csv"), SOURCE.with_name("answer-062.csv")]:
+        with table.open(encoding="utf8", newline="") as source:
+            for row in csv.DictReader(source):
+                key = row["voice"][:2] + "-" + row["role"]
+                if row["voice"] not in VOICES or not re.fullmatch("[A-Za-z]+-[A-Za-z0-9]+", key):
+                    raise ValueError("Unknown fixture")
+                prior = items.setdefault(key, row)
+                if any(prior[field] != row[field] for field in ("input", "pcm_sha256")):
+                    raise ValueError("Inconsistent input across runs")
     args.new_directory.mkdir(mode=0o700)
     different = [key for key, row in items.items() if not render(args.new_directory, key, row)]
     print(f"Matched {len(items)-len(different)}/{len(items)} synthetic PCM hashes")

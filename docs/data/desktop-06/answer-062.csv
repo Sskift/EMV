@@ -1,0 +1,2 @@
+index,build,role,voice,input,pcm_sha256,transcript,status,route,duration_ms,voiced_ms,asr_ms,model_first_ms,model_total_ms,voiced_to_reply_ms,answer
+0,0.6.2,math,Tingting,二十三加四十八等于多少,20410aca7d550287396e98d0f4ffe285f1a690da07d7ff8e2bf3bfb499c055db,23+48等于多少？,answered,answer,2350.5,2320,268.278,359.217,524.464,688.647,23 + 48 = 71。

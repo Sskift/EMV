@@ -84,7 +84,8 @@ test-miniwob:
 	python3 Tests/MiniWoB/Robustness/report.py docs/data/miniwob/chinese.csv --before docs/data/miniwob/chinese-before.csv
 
 test-desktop-results:
-	python3 scripts/desktop_report.py
+	python3 -B scripts/check-desktop-report.py
+	python3 -B scripts/desktop_report.py
 
 .PHONY: test-window-text
 test-window-text:

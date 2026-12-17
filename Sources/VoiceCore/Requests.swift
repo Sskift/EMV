@@ -153,6 +153,7 @@ public enum RequestRouter {
     guard !original.isEmpty else { return .stop }
     // Preserve dictation case, internal and terminal punctuation.
     let bare = unpadded(original)
+    if trim(bare).isEmpty { return .clarify("还没听到具体要求，请说出要做的事或问题。") }
     if typed(bare) { return .desktop(bare) }
     if (try? Router.route(original)) == .stop { return .stop }
     let s = trim(bare)
@@ -208,7 +209,10 @@ public enum RequestRouter {
         if (try? ExplicitSequence.parse(next)) != nil {
           return .desktop(next, app: owner, title: title)
         }
-        if !combined.found(in: next), !danger.found(in: next.lowercased()),
+        // ASR sometimes duplicates the final word across a comma. Only
+        // identical, reversible document directions qualify as one command.
+        let repeated = ["回到底部底部", "回到顶部顶部"].contains(Router.token(next))
+        if repeated || !combined.found(in: next), !danger.found(in: next.lowercased()),
           !queryWords.found(in: next.lowercased()),
           !["吗", "么", "呢"].contains(where: trim(next).hasSuffix),
           !next.contains("关闭"), !next.contains("关掉"), !next.contains("窗口"),

@@ -135,6 +135,10 @@ public enum Router {
     bind("缩小|缩小一点|zoom out", .key(.zoomOut))
     bind("回到顶部|到顶部|回到最上面|滚动到顶部|滚回顶部|跳到顶部|回到页面顶部|go to top", .key(.top))
     bind("到底部|滚到底部|回到底部|到最下面|滚动到底部|跳到底部|跳到最下面|到页面底部|go to bottom", .key(.bottom))
+    // Less confusable alternatives to the similar-sounding 顶部 and 底部.
+    // Never infer the opposite direction from the previous action.
+    bind("跳到文档开头|回到文档开头|移到文档开头|回到开头|跳到开头|跳到文首|回到文首|回到顶部顶部", .key(.top))
+    bind("跳到文档末尾|移到文档末尾|回到文档末尾|移到末尾|跳到末尾|跳到文末|回到文末|回到最下面|回到底部底部", .key(.bottom))
     bind("地址栏|定位地址栏|聚焦地址栏|把光标移到地址栏|选中地址栏|focus address bar", .key(.address))
     bind("全选|select all", .key(.selectAll))
     bind("复制|copy", .key(.copy))
@@ -256,7 +260,6 @@ public enum Router {
     "不需要了", "我改主意了", "actuallydon't", "waitdon't", "nevermind",
   ])
 
-
   /// Preserve literal labels before token() strips quotes and punctuation.
   /// A role is a constraint. It never authorizes a closest-name or ordinal click.
   private struct NamedControl {
@@ -266,7 +269,8 @@ public enum Router {
       ("按钮", "AXButton"), ("开关", "AXSwitch"),
     ]
     static let syntax = Literals(roles.map(\.0) + ["“", "”", "\"", "「", "」", "叫做", "名为", "那个叫"])
-    static let command = #/(?:麻烦你帮我|请你帮我|请帮我|能不能帮我|麻烦帮我|帮我|麻烦你|帮忙|请你|请)?(点击一下|点击|点一下|按一下|点开|单击|点|指向|指一下) *(.+?)[。.!！]?/#
+    static let command =
+      #/(?:麻烦你帮我|请你帮我|请帮我|能不能帮我|麻烦帮我|帮我|麻烦你|帮忙|请你|请)?(点击一下|点击|点一下|按一下|点开|单击|点|指向|指一下) *(.+?)[。.!！]?/#
     static let bare = #/[\p{L}\p{N}_+#-]+(?: +[\p{L}\p{N}_+#-]+){0,5}/#
     static let quotes: [Character: Character] = ["“": "”", "「": "」", "\"": "\""]
     let label: String
@@ -286,7 +290,9 @@ public enum Router {
           s = String(s.dropFirst(word.count)).trimmingCharacters(in: .whitespaces)
         } else if s.hasSuffix(word) && s.count > word.count {
           s = String(s.dropLast(word.count)).trimmingCharacters(in: .whitespaces)
-        } else { continue }
+        } else {
+          continue
+        }
         role = value
         break
       }
@@ -314,8 +320,9 @@ public enum Router {
       guard safeText(s), s.count <= 80, !token(s).isEmpty else {
         throw Problem("没有听清目标，请说完整指令")
       }
-      return NamedControl(label: s, role: role, click: !match.1.hasPrefix("指"), quoted: quoted,
-                        original: original)
+      return NamedControl(
+        label: s, role: role, click: !match.1.hasPrefix("指"), quoted: quoted,
+        original: original)
     }
 
     func resolve(in targets: [Target]) throws -> Action? {
@@ -326,7 +333,9 @@ public enum Router {
       guard matches.count <= 1 else { throw Problem("存在同名控件，请用编号指定") }
       guard let candidate = matches.first else { return nil }
       let required = candidate.token == key ? label : original
-      guard candidate.name.compare(required, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame,
+      guard
+        candidate.name.compare(required, options: [.caseInsensitive, .widthInsensitive])
+          == .orderedSame,
         role == nil || candidate.role == role
       else { throw Problem("控件名称或类型与请求不符，已停止") }
       return click ? .click(candidate.id) : .point(candidate.id)
@@ -338,7 +347,8 @@ public enum Router {
   private static let directCancel = #/(?:请帮我|帮我|请)?(?:点击|点一下|单击|点) *取消[。！.!]?/#
   private static func namedCancel(_ original: String, targets: [Target]) -> Action? {
     let request = try? NamedControl.parse(original)
-    let quoted = request?.label == "取消" && request?.quoted == true && request?.click == true
+    let quoted =
+      request?.label == "取消" && request?.quoted == true && request?.click == true
       && (request?.role == nil || request?.role == "AXButton")
     guard quoted || original.wholeMatch(of: directCancel) != nil else { return .stop }
     guard !targets.isEmpty else { return nil }
@@ -360,7 +370,7 @@ public enum Router {
       let command = quotedSegments(original).map { requestToken($0.command) } ?? s
       if command.contains("取消"), query(original)?.click == true,
         command.hasSuffix("取消") || command.hasSuffix("取消按钮") || command.hasSuffix("取消按钮的")
-        || (try? NamedControl.parse(original))?.label == "取消"
+          || (try? NamedControl.parse(original))?.label == "取消"
       {
         return namedCancel(original, targets: targets)
       }

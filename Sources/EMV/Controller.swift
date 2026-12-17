@@ -297,7 +297,9 @@ struct Measurements {
   }
   func fail(_ error: Error) {
     if error is CancellationError { return }
-    let note = (error as? Problem)?.errorDescription ?? "请求中断（\((error as NSError).code)），检查网络或权限"
+    let note =
+      (error as? Problem)?.errorDescription ?? (error as? WindowReadInProgress)?.errorDescription
+      ?? "请求中断（\((error as NSError).code)），检查网络或权限"
     let detail: String
     if note == "模型未找到确定的操作" || note == "模型未返回操作" {
       detail = "没能定位到唯一控件。可以说「显示编号」，再说「点击 2 号」，或明确应用和窗口。"
@@ -777,7 +779,8 @@ struct Measurements {
         let scoped = !lab && (target != nil || startingPID == getpid())
         if scoped {
           ctx = try await resolveTarget(
-            target, title: windowTitle, context: context, drive: drive, id: id, fence: fence,
+            target, title: windowTitle, context: context, drive: drive,
+            needsControls: fast == nil && screenRequest == nil, id: id, fence: fence,
             ticket: ticket)
         } else if let context {
           ctx = context
@@ -838,6 +841,9 @@ struct Measurements {
         }
         var local = fast
         if local == nil && !forcePlanner { local = try Router.route(text, in: scene.targets) }
+        if local == nil && !forcePlanner && !lab {
+          local = try LocalizedButton.resolve(text, bundle: scene.bundle, targets: scene.targets)
+        }
         if local == nil && !forcePlanner {
           local = try EnglishCommand.route(text, in: scene.targets)
         }
@@ -1090,8 +1096,12 @@ struct Measurements {
   private func validate(_ scene: Scene) async throws {
     try await Task.detached(priority: .userInitiated) { try scene.checked() }.value
   }
-  private func fresh(_ scene: Scene) async -> Scene {
-    let job = Task.detached(priority: .userInitiated) { Desktop.scan(scene) }
+  private func fresh(_ scene: Scene, needsControls: Bool = true) async -> Scene {
+    // A key, scroll, literal text or explicit OCR request only needs the
+    // current window and bounds. Skip the control tree, never the identity checks.
+    let job = Task.detached(priority: .userInitiated) {
+      needsControls ? Desktop.scan(scene) : Desktop.scan(scene, budget: 0)
+    }
     return await withTaskCancellationHandler {
       await job.value
     } onCancel: {
@@ -1494,7 +1504,7 @@ extension Control {
   /// an action: check the correction fence before switching and compare the
   /// original AX window with the foreground window before any subsequent input.
   private func resolveTarget(
-    _ name: String?, title: String?, context: Scene?, drive: Bool, id: UUID,
+    _ name: String?, title: String?, context: Scene?, drive: Bool, needsControls: Bool, id: UUID,
     fence: CorrectionFence?,
     ticket: CorrectionFence.Ticket?
   ) async throws -> Scene {
@@ -1548,7 +1558,7 @@ extension Control {
       guard result.success else { throw Problem(result.message) }
       if let sent = result.sent { recordFirstDispatch(sent) }
     }
-    let scene = await fresh(target)
+    let scene = await fresh(target, needsControls: needsControls)
     try Task.checkCancellation()
     guard let current = scene.window, CFEqual(original, current), !app.isTerminated,
       !drive || (canDrive && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)

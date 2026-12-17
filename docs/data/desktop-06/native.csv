@@ -1,0 +1,4 @@
+index,build,role,voice,input,pcm_sha256,text,audio_ms,strategy,method,source,drafts,first_partial_ms,plan_ms,model_first_ms,plan_wait_ms,model_start_from_final_ms,model_end_from_final_ms,asr_ms,action,route,scan_ms,final_to_send_ms,voiced_to_send_ms,start_to_send_ms,tail_to_draw_ms,send_to_receive_ms
+0,0.6.1,count,Tingting,帮我把计数器清零,17ee436e87deb0d62dc37b212d33c0fb9a69b9afa5a5885d7302f884e164fa67,帮我把计数器清零。,1903.875,predict,deepseek,branches,1,673.451,477.44,431.385,0.049,-2129.006,-1651.566,1435.68,点击 重置,AXPress,20.101,1.116,1470.671,3340.671,1453.226,0.284
+1,0.6.1,count,Eddy,帮我把计数器清零,d9ce7090980e2403f55670a205e766086b5e8b457a7d509e6c800ed2eab2ebf9,帮我把计数器清零。,1513.75,predict,deepseek,phrases,1,498.109,491.801,402.398,0.042,-639.787,-147.986,268.1,未执行,rejected,,,,,,
+2,0.6.1,count,Meijia,帮我把计数器清零,53411bcaf07b411c13898340756bfd969f1feabcd0ebb8ade6462f6c3a9b4fdf,帮我。,1701.062,predict,deepseek,final,0,892.242,,,474.916,,,2044.632,未找到唯一目标,rejected,,,,,,

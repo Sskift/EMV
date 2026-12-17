@@ -125,7 +125,7 @@ def supports_protocol(build, batch):
     # Preserve the older build's limit on the two-step and diagnostic modes.
     if build == "0.4.0":
         return 1 <= batch < 9
-    return build in {"0.4.1", "0.4.2", "0.5.0", "0.5.1", "0.6.0", "0.6.1"} and 1 <= batch <= 20
+    return build in {"0.4.1", "0.4.2", "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2"} and 1 <= batch <= 20
 
 
 def run_cloud(rows, paths, app, tmp, output):

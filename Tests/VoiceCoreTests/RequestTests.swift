@@ -7,6 +7,14 @@ func checkRequests() throws {
     if got != expected { fatalError("Unexpected route for \(text): \(got) != \(expected)") }
     equal(got, expected, file: #fileID, line: line)
   }
+  for fragment in ["帮我。", "请你", "现在帮我，"] {
+    guard case .clarify = RequestRouter.classify(fragment) else {
+      fatalError("An incomplete request must never select a control")
+    }
+  }
+  for phrase in ["跳到文档开头", "跳到文档末尾", "回到底部，底部。", "点击数字七", "点击加号"] {
+    check("在计算器里" + phrase, .desktop(phrase, app: "计算器"))
+  }
   for phrase in [
     "现在把我的 Chrome 窗口都关掉。", "把 Chrome 的所有窗口关闭", "关闭 Chrome 的所有窗口", "帮我关闭所有 Chrome 窗口",
     "请你把 Chrome 的窗口全部关掉！", "把所有的 Chrome 窗口关上", "Close all Chrome windows.", "Chrome 的窗口全都关掉",

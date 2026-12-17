@@ -501,6 +501,7 @@ private enum WindowActionsTests {
     try await suite.dispatchRaces()
     try await suite.spokenDocument()
     print("PASS \(suite.count) offline window action checks (simulated driver, no desktop access)")
+    WindowRoleChecks.run()
     try await HiddenWindowChecks.run()
   }
 }
