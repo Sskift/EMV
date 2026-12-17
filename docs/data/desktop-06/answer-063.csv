@@ -1,0 +1,2 @@
+index,build,role,voice,input,pcm_sha256,transcript,status,route,duration_ms,voiced_ms,asr_ms,model_first_ms,model_total_ms,voiced_to_reply_ms,answer
+0,0.6.3,short063,Tingting,六加七,81499be2b454f30e48f39eb613871043783d6b44d07942350403dbd7f541f6bd,6+7。,answered,answer,794.688,770,240.536,325.625,397.636,599.572,13

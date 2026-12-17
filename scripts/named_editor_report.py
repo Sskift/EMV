@@ -35,6 +35,20 @@ def verify(records):
     return records
 
 
+def interrupted(records):
+    """First attempt stopped during the first send. Do not mix it into paired timings."""
+    ref = "interrupted preflight"
+    check(len(records) == 1, ref)
+    r, = records
+    fields = set("index prepare reused lead_ms verified document_length before_location before_length stage".split())
+    check(set(r) == fields and r["stage"] == "key" and r["verified"] is False, ref)
+    check(r["prepare"] is False and r["reused"] is False, ref)
+    for k in ("index", "document_length", "before_location", "before_length"):
+        check(type(r[k]) is int and r[k] == (N if k == "document_length" else 0), ref)
+    check(type(r["lead_ms"]) in (int, float) and math.isfinite(r["lead_ms"]) and r["lead_ms"] >= 0, ref)
+    return len(records)
+
+
 def load(path):
     return verify([json.loads(s) for s in path.read_bytes().splitlines()])
 
@@ -59,5 +73,12 @@ def report(runs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", type=Path, nargs="+")
+    parser.add_argument("--interrupted", type=Path, help="First attempt halted before key dispatch")
     args = parser.parse_args()
-    report([load(p) for p in args.runs])
+    paths = [*args.runs] + ([args.interrupted] if args.interrupted else [])
+    check(len({p.resolve() for p in paths}) == len(paths), "duplicate inputs")
+    runs = [load(p) for p in args.runs]
+    failed = interrupted([json.loads(s) for s in args.interrupted.read_bytes().splitlines()]) if args.interrupted else 0
+    verified = sum(map(len, runs))
+    print("All attempts, verified / attempted:", verified, "/", verified + failed)
+    report(runs)

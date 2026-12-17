@@ -137,6 +137,20 @@ class NamedTests(unittest.TestCase):
         self.assertIn("attempted prefetch verified 3 used 2", result.getvalue())
         self.assertIn("paired median saved final_to_key_ms 2 faster 3 of 3", result.getvalue())
 
+    def test_interruption_is_not_a_receipt(self):
+        first = dict(index=0, document_length=audit.N, lead_ms=0.003,
+                     before_location=0, before_length=0, stage="key",
+                     prepare=False, reused=False, verified=False)
+        self.assertEqual(named.interrupted([first]), 1)
+        for k, v in (("index", False), ("stage", "range"), ("lead_ms", float("inf")),
+                     ("verified", True), ("before_length", -1), ("final_to_key_ms", 12)):
+            with self.subTest(field=k), self.assertRaises(ValueError):
+                named.interrupted([{**first, k: v}])
+        with self.assertRaises(ValueError):
+            named.interrupted([first, first])
+        with self.assertRaises(ValueError):
+            named.verify([first, *self.rows[1:]])
+
     def test_require_complete_and_ordered_evidence(self):
         for k, v in (("reused", True), ("before_length", audit.N), ("after_location", 1),
                      ("after_length", 12), ("verified", False), ("index", True), ("lead_ms", -1),

@@ -117,7 +117,7 @@ make install-check
 | `EMV --replay sample.pcm` | 真实云端识别，按键模式，16 kHz 单声道 PCM16 小端裸数据。非直接指令会使用已配置的推理服务 |
 | `EMV --replay-live sample.pcm` | 相同音频，使用编译时默认断句时间 200 ms，尾部多发一秒静音。每个文件独立建连 |
 
-后面三项会消费云端额度。命令里的 EMV 为应用包内的 `Contents/MacOS/EMV`。从源码构建不会自动开通云服务。通过已安装的包做真实应用启动、文本编辑与问答测试，见[0.6.2 复现步骤](Tests/LiveVerification/README.md)。早期跨进程点击见[原生控件测试](docs/overlap.md)。
+后面三项会消费云端额度。命令里的 EMV 为应用包内的 `Contents/MacOS/EMV`。从源码构建不会自动开通云服务。通过已安装的包做真实应用启动、文本编辑与问答测试，见[0.6.3 复现步骤](Tests/LiveVerification/README.md)。早期跨进程点击见[原生控件测试](docs/overlap.md)。
 
 离线报告默认只回放动作。在解压的实验记录目录内，运行 `make report SAMPLES=samples` 可带上原始合成语音，生成前检查音频哈希。打开 `dist/report.html` 后，点「播放语音与动作」或「只看句尾」，再切换相同语音的串行对照。时间戳来自实际记录，界面按日志重绘。报告不会连接模型或操作当前桌面。
 

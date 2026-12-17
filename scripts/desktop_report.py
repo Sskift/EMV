@@ -282,17 +282,25 @@ def installed_checks():
         else:
             check(not any(r[k] for k in (*DISPATCH, "send_to_receive_ms", "tail_to_draw_ms")), ref)
     print("Cross-process fixture reset receipts", len(accepted), "/", len(rows))
-    answers = read("desktop-06/answer-062.csv")
-    check(len(answers) == 1, "answer smoke count")
-    answer = answers[0]
-    check(answer["index"] == "0" and answer["build"] == "0.6.2"
-          and answer["role"] == "math" and answer["input"] == "二十三加四十八等于多少"
-          and answer["route"] == "answer" and answer["status"] == "answered"
-          and answer["answer"].replace(" ", "").strip("。") == "23+48=71", "answer smoke result")
-    check(0 < float(answer["model_first_ms"]) <= float(answer["model_total_ms"])
-          and float(answer["asr_ms"]) + float(answer["model_first_ms"])
-          <= float(answer["voiced_to_reply_ms"]), "answer smoke time")
-    print("Installed 0.6.2 answer smoke", answer["voiced_to_reply_ms"], "ms")
+    for build, role, prompt, text, result in (
+        ("0.6.2", "math", "二十三加四十八等于多少", "23+48等于多少？", "23+48=71"),
+        ("0.6.3", "short063", "六加七", "6+7。", "13"),
+    ):
+        label = f"Installed {build} answer smoke"
+        run = read("desktop-06/answer-" + build.replace(".", "") + ".csv")
+        check(len(run) == 1, label)
+        r = run[0]
+        check(r["index"] == "0" and r["build"] == build and r["role"] == role
+              and r["voice"] == "Tingting" and r["input"] == prompt and r["transcript"] == text
+              and r["route"] == "answer" and r["status"] == "answered"
+              and re.fullmatch("[a-f0-9]{64}", r["pcm_sha256"])
+              and r["answer"].replace(" ", "").strip("。") == result, label)
+        ms = {k: float(v) for k, v in r.items() if k.endswith("_ms")}
+        check(all(math.isfinite(v) and v > 0 for v in ms.values()), label)
+        check(ms["voiced_ms"] <= ms["duration_ms"]
+              and ms["model_first_ms"] <= ms["model_total_ms"]
+              and ms["asr_ms"] + ms["model_first_ms"] <= ms["voiced_to_reply_ms"] + .002, label)
+        print(label, ms["voiced_to_reply_ms"], "ms")
 
 
 def cloud():
@@ -335,5 +343,6 @@ def cloud():
 
 if __name__ == "__main__":
     voice()
+    report_ranges()
     installed_checks()
     cloud()

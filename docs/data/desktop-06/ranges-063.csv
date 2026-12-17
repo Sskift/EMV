@@ -1,0 +1,10 @@
+index,build,role,voice,input,pcm_sha256,transcript,status,route,duration_ms,voiced_ms,asr_ms,final_to_send_ms,voiced_to_send_ms,start_to_send_ms,voiced_to_observed_ms,document_length,before_location,before_length,after_location,after_length
+0,0.6.3,select,Tingting,全选,c41a05e5bfedc2fc31c44551ce0791e2f5cb613eb00963317f0e638acd572707,全选。,verified,"desktop(""全选"", app: nil, title: nil)",688.688,650,265.942,4.174,270.116,920.116,320.742,3350,0,0,0,3350
+1,0.6.3,docend,Tingting,跳到文档末尾,402aa41c66aed8f2dceb6e31347e99b45bef1a1580da4074c56f6a563619c0d5,跳到文档末尾。,verified,"desktop(""跳到文档末尾"", app: nil, title: nil)",1361.688,1330,225.046,6.634,231.68,1561.68,255.71,3350,0,3350,3350,0
+2,0.6.3,docstart,Tingting,跳到文档开头,a465014e493c4fbad67438a3af2392b2c3c7e82803afc5b531303ed23a41a316,跳到文档开头。,verified,"desktop(""跳到文档开头"", app: nil, title: nil)",1498.438,1460,363.616,5.434,369.05,1829.05,394.111,3350,3350,0,0,0
+3,0.6.3,select,Eddy,全选,b10ac8a7a9a03ed53143d9eb8015bfcb85c7f0888111bcbe865cf2e539eaabac,全选。,verified,"desktop(""全选"", app: nil, title: nil)",566.625,530,328.974,5.046,334.02,864.02,372.863,3350,0,0,0,3350
+4,0.6.3,docend,Eddy,跳到文档末尾,b38f3c0d6dc66c1a2d39cc34ede8313347fb289fc3550dff0087f7d97efb63df,跳转到文档末尾。,rejected,"desktop(""跳转到文档末尾"", app: nil, title: nil)",1028.312,990,306.727,,,,,3350,0,3350,,
+5,0.6.3,docstart,Eddy,跳到文档开头,6614d579675053326cb02e9bf464e343e0723826c7bf33a8f81501d8bd8f9104,要作文档开头。,rejected,answer,1137.375,1100,244.831,,,,,3350,0,3350,,
+6,0.6.3,select,Meijia,全选,a85ba1e715efa6015906a4578488e4663355de5d7cb4da48adc8929b0d0a43cb,全选。,unchanged,"desktop(""全选"", app: nil, title: nil)",659.562,630,371.733,2.441,374.174,1004.174,382.96,3350,0,3350,0,3350
+7,0.6.3,docend,Meijia,跳到文档末尾,7a71a7eb14801ab7ee3cfbfc1943cdb589c74729bc566fbe1d3d877923fdef6e,跳到文档末尾。,verified,"desktop(""跳到文档末尾"", app: nil, title: nil)",1236.5,1210,309.099,4.913,314.011,1524.011,340.642,3350,0,3350,3350,0
+8,0.6.3,docstart,Meijia,跳到文档开头,054824fcbc220e1d2f79ce039a66df9b31c6fb0e2bd10b6fc480315a9b28e6d3,跳到文档开头。,verified,"desktop(""跳到文档开头"", app: nil, title: nil)",1433.875,1410,213.127,5.638,218.765,1628.765,238.42,3350,3350,0,0,0
