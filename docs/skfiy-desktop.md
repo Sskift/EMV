@@ -1,10 +1,10 @@
 # SKFIY-NEXT 如何读取桌面，EMV 哪一步值得提前做
 
-2026-12-17 · 仅讨论解锁状态的本机 macOS 应用。源码基准为 [SKFIY-NEXT v0.10.6，e2918e7](https://github.com/Sskift/skfiy-next/tree/e2918e79da7e3e0a0bc2cbd4341940f28e7fe7df) 和 [EMV，cd427f1](https://github.com/Sskift/EMV/tree/cd427f1368a2b7afbeac4801d40b7fabd07a7832)。下文的代码链接固定到这两个提交，建议部分单独列出。
+2026-12-17 · 源码对照基准为 [SKFIY-NEXT v0.10.6，e2918e7](https://github.com/Sskift/skfiy-next/tree/e2918e79da7e3e0a0bc2cbd4341940f28e7fe7df) 与 [EMV 0.6.5，11de41a](https://github.com/Sskift/EMV/tree/11de41a65444533076efca8359ddbaf1c01ea918)。文末单列 [0.6.6 的改动和跨应用实测](desktop-066.md)。
 
-**优先把点名应用的窗口定位和控件读取移到说话期间。** 例如“在计算器里点击小数点”，临时稿能唯一确定计算器后，就可以在本机定位候选窗口。收到定稿、检查改口、确认目标和权限后，再发出操作。目标控件派发时间应与激活计算器的时间分开记录。
+**跨应用控制优先减少重复的窗口读取。** 同机传回 750 行合成控件，预热后的 MCP 往返中位数为 0.339 ms。EMV 已在进程内直接调用 macOS 辅助功能接口（AX），能在说话期间提前查找已运行的应用和文档。切换到目标窗口后，还要核对焦点并按需读控件，才能发送真正的点击或按键。
 
-SKFIY-NEXT 给出了可复用的观察方式。客户端按需读取窗口，服务端按应用保留短期状态，收到系统通知就让相关数据失效。它没有持续重建所有应用的控件树。EMV 已在进程内使用 macOS 辅助功能接口（AX），这条短路径可以继续使用。
+SKFIY-NEXT 按需读取单个应用，短期复用节点属性，通过事件让旧数据失效。EMV 采用了更小的观察范围，只有明确的多步任务会在步骤之间根据通知提前复查。两个项目都没有持续重建所有桌面应用的控件树。
 
 ## 从 MCP 请求到可用的控件
 
@@ -110,42 +110,69 @@ bash Tests/Perception/MCP/check-cache.sh /path/to/skfiy-next
 
 稳定列表减少了 75% 的加载。每轮布局都变化时，一次加载也省不下来，反而多做了字典操作。测试还验证了漏通知时旧值在 1.999 秒仍可命中，第 2 秒才刷新。真实 AX 的代价来自跨进程通信、属性数据和应用当前负载，不能把这里节省的加载比例当作实际节省的时间。
 
-### 离线验证窗口通知
+### EMV 0.6.5 的通知能提前多少
 
-[AXWindowSignal 研究模块](../Sources/EMV/AXWindowSignal.swift) 在后台注册通知，主线程只向调用者传递获准的事件名。应用级订阅可以接到同一进程其他窗口的事件，代价是多刷新几次。调用方可通过 `subscribedEvents` 和 `observesCoreChanges` 区分完整和部分订阅，即使注册成功也需要继续核查目标。
+[AXWindowSignal](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/AXWindowSignal.swift#L137-L182) 已接入 [Controller.runSequence](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Controller.swift#L1086-L1157)。通用观察器支持 25 种通知。真正执行明确多步指令时只尝试订阅其中五种，分别为值、布局、新控件、选中子项、选中行的变化。它在首个动作前异步启动，不等待注册完成，序列结束时停止。订阅挂在目标应用上，同一进程的其他窗口也可能触发通知。
 
-[回归脚本](../Tests/Perception/MCP/check-signal.sh) 先用真实 SDK 做类型检查，运行时只编译 Foundation、[内存模拟环境](../Tests/Perception/MCP/SignalMocks.swift)和[测试用例](../Tests/Perception/MCP/SignalChecks.swift)。五组检查均通过，覆盖权限缺失或撤回、PID 复用、窗口归属错误、部分或全部注册失败、25 个模拟事件名、未知事件过滤、取消、退出及停止后到达的旧回调。没有对真实进程建立观察器。实际应用能否送达每种通知仍需另测。
+[StepChanges.read](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/AXWindowSignal.swift#L197-L280) 仍依次等待 18、48、100、190 ms。忽略读取耗时时，四次常规复查约落在第 18、66、166、356 ms。只有刚完成的步骤无需人工确认，并且要核对选中状态、寻找新出现的控件或使用已绑定的计算器键盘，才允许一次额外的提前读取。每次都重新检查原窗口、文档标题、对话框和目标状态。通知只会唤醒读取，不能授权点击。没有通知时仍能按原定时器继续。
+
+[事件回归](../Tests/Perception/MCP/check-signal.sh)在真实 SDK 上做类型检查，运行时只使用 Foundation 与[进程和事件桩](../Tests/Perception/MCP/SignalMocks.swift)。[用例](../Tests/Perception/MCP/SignalChecks.swift)覆盖权限缺失与撤回、PID 复用、归属错误、部分注册失败、停止后的回调，以及多步任务的五类通知和取消。
+
+[配对计时](../Tests/Perception/StepTiming/README.md)直接编译生产调度器，复用同一组模拟进程和通知。两轮各 380 对，使用真实异步计时器，预先完成模拟注册。表中是旧等待耗时减新耗时的逐对中位数，正值表示节省。可查[第一轮逐组结果](../Tests/Perception/StepTiming/paired.csv)。
+
+| 场景 | 每轮对数 | 第一轮节省 | 第二轮节省 |
+|---|---:|---:|---:|
+| 0–100 ms 的八种就绪时间，通知同步到达 | 160 | 19.721 ms | 20.062 ms |
+| 40 ms 就绪，无通知 | 20 | −0.021 ms | −0.014 ms |
+| 40 ms 就绪并通知，每次读 10 ms | 20 | 41.024 ms | 41.904 ms |
+| 同上，13 ms 时先收到噪声 | 20 | −7.648 ms | −8.704 ms |
+
+当噪声触发的读取跨过下一次检查期限时，后续检查也会推迟。两轮中，每轮 20 对始终没有可用目标，旧版一共读 80 次，新版读 100 次，两边都没有返回就绪。每轮 60 对取消均生效。测试没有操作派发路径，没有实测系统应用发通知的频率，更没有测量语音到首个点击的时间。
 
 ```sh
 bash Tests/Perception/MCP/check-signal.sh
+bash Tests/Perception/StepTiming/run.sh
 ```
 
-## EMV 已有能力与建议改动
+## EMV 0.6.5 如何锁定窗口
 
-下表对照固定的 EMV 提交。右栏是实验建议，尚未计入已发布成绩。
+以「在文本编辑的『上周计划』窗口里全选」为例，应用和文档可以提前定位，发送按键仍要等到目标窗口成为前台。
 
-| 位置 | 已有行为 | 建议先做的实验 |
-|---|---|---|
-| [语音开始](https://github.com/Sskift/EMV/blob/cd427f1368a2b7afbeac4801d40b7fabd07a7832/Sources/EMV/Controller.swift#L337-L379)与[临时稿](https://github.com/Sskift/EMV/blob/cd427f1368a2b7afbeac4801d40b7fabd07a7832/Sources/EMV/Controller.swift#L597-L656) | 在后台锁定原窗口并开始读树，临时稿期间快照超过 1,050 毫秒可刷新。 | 从半句只解析已运行应用与唯一窗口。目标变更时取消旧任务，过期结果不得提交。识别和改口保护期间只读，不激活、不截图、不替用户确认。 |
-| [终稿选择](https://github.com/Sskift/EMV/blob/cd427f1368a2b7afbeac4801d40b7fabd07a7832/Sources/EMV/Controller.swift#L762-L815)与[跨应用定位](https://github.com/Sskift/EMV/blob/cd427f1368a2b7afbeac4801d40b7fabd07a7832/Sources/EMV/Controller.swift#L1496-L1557) | 常规前台可用已准备快照，超过 1,800 毫秒重读。点名应用或从主面板发起时，会重新查窗口、按需激活，再读目标场景。 | 提前完成可复用的窗口定位和控件候选查询。已有唯一目标且前台未变时合并重复的在途查询。需要切换的场景，切换事件使旧快照失效，保留候选作为重新定位的提示。 |
-| [控件扫描](https://github.com/Sskift/EMV/blob/cd427f1368a2b7afbeac4801d40b7fabd07a7832/Sources/EMV/Desktop.swift#L126-L178) | 默认不截图。广度优先搜索，约 145 毫秒预算、750 个出队项、160 个控件。扫描函数会改用该应用焦点窗或主窗。 | 预读指定文档时显式传入已核对的窗口引用，绝不借用另一个焦点窗。快捷键、滚动和纯窗口命令跳过读树。大型列表优先可见行，缺少可靠可见性时保留原路径。遍历被截断时不可据此推断重名目标唯一。 |
-| [派发校验](https://github.com/Sskift/EMV/blob/cd427f1368a2b7afbeac4801d40b7fabd07a7832/Sources/EMV/Desktop.swift#L225-L279)与[窗口执行](https://github.com/Sskift/EMV/blob/cd427f1368a2b7afbeac4801d40b7fabd07a7832/Sources/EMV/WindowActions.swift#L374-L459) | 执行前复查控件、应用和窗口，窗口类动作还核对前后状态。 | 缓存只用于找候选。输入前重读窗口、标题、目标、焦点、安全输入、权限和取消状态。关闭仍须确认，确认后重查窗口集合。遇到未核实的结果先观察，不重复发事件。 |
-
-### 可在进程内试验的接口
-
-| 建议接口 | 行为 |
+| 阶段 | 已实现的行为 |
 |---|---|
-| `pin(app, title, turn)` | 固定运行实例、PID、窗口 AX 引用、文档标题、话轮和状态版本。仅凭 PID 无法区分应用重启，仅凭窗口引用无法区分同窗换标签。 |
-| `prefetch(pin, needsControls)` | 按目标合并相同的在途只读任务。后台执行 AX 访问，返回附带时间、版本、截断标志与候选控件的快照。只存当前任务需要的数据，不缓存文字输入内容。 |
-| `invalidate(pid, event, element)` | 订阅可用时即时标记失效。标题、布局、焦点、sheet、窗口和应用实例变化时递增版本。能定位的值变化先让对应节点失效。观察器不可用或关键通知缺失时重新读取。操作前清空可复用状态，应用结束或停止时释放观察器。 |
-| `validateAndSend(pin, candidate, final)` | 校验终稿、话轮、用户改口、目标身份和权限。旧版本不得直接发送，陈旧指针坐标不得复用。用户接管、出现模态窗口或目标不唯一时停止。 |
+| 记录起点 | [应用切换通知](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Controller.swift#L185-L219)只记住最近的普通外部应用。开始指令时，[prepare](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Controller.swift#L345-L391) 记录实际前台 PID，先锁定焦点窗或主窗。主面板发起的请求还会记下外部文档标题。完整文字问答可跳过读取，点名应用的文字命令先只读原窗口。 |
+| 语音预读 | [SpokenWindow 和 EarlyWindow](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/SpokenWindow.swift#L29-L103) 只接受带应用名的部分低风险控件命令、全选和文首文末跳转。开启并行预测、允许桌面控制且已有 AX 权限时，[临时稿](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Controller.swift#L632-L645) 可为已运行的目标应用准备聚焦计划。每轮最多发起三次，应用和标题都相同时复用，从开始算起不足 750 ms 有效。不会为另一个应用提前读树、启动应用、切换窗口或截图。 |
+| 终稿选择 | [终稿](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Controller.swift#L728-L740) 只取已完成且仍匹配的计划。未完成就重新查，不排队等旧任务。只有准备切换到另一进程时才复用。[普通前台路径](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Controller.swift#L830-L858) 可以用已有控件快照，超过 1,800 ms 重读。终稿已知的快捷键、滚动或显式 OCR 等路径按需只读窗口。 |
+| 激活与回读 | [resolveTarget](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Controller.swift#L1592-L1671) 先验证目标。切换前检查改口、权限、取消和原前台 PID。[WindowPlan.execute](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/WindowActions.swift#L478-L610) 重读应用实例、窗口集合、标题、焦点约束及最小化状态。切换后核对前台 PID、窗口身份和文档标题。窗口还在变化时，间隔 24 ms 重试观察，不重发动作。0.6.5 的[焦点读取](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/WindowActions.swift#L867-L888)在缺少 `AXFocusedWindow` 时会退回 `AXMainWindow`。主窗与实际接收键盘的窗口可能不同，输入前仍要[核对焦点控件及其所属窗口](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Desktop.swift#L822-L848)。 |
+| 按名称或编号点击 | [常规扫描](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Desktop.swift#L298-L384) 预算为 145 ms，最多取出 750 项、保留 160 个控件。窗口与已固定的 AX 引用不符时停止。截断后按名称点击会[限时复查同名和别名](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Desktop.swift#L562-L604)，复查预算 240 ms。系统计算器具备[受限的完整键盘核验](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Desktop.swift#L505-L560)。[编号点击](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Desktop.swift#L654-L775) 还须核对原编号、中心点命中、所属进程和父子关系。 |
+| 显式屏幕文字 | [WindowText](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/WindowText.swift#L44-L149) 只在明确指定屏幕文字时截取前台单窗，用本机 Vision 识别。实际点击须经手动确认、二次识别和发送前复核。若唯一遮挡是精确整屏的系统 Dock 图层，还需[认证进程和检查五个命中点](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/WindowText.swift#L315-L449)。视频连续采集、变化区域裁剪仍属于[离线视频研究](video-perception.md)。 |
 
-### 如何确认用户真的少等了
+SKFIY-NEXT 的节点缓存和 EMV 的提前定位有不同的有效期、复用范围与验证条件。EMV 的多步路径每次重新读取目标。将控件树长期保留、按通知丢弃变动节点仍是研究方向。[合成面板对照](perception.md#旧按钮仍然存在为什么还会点错)中，仅按 AX 通知失效并复查一个按钮，在 330 个应停止场景中误触发 60 次，原因包括未被通知的同名冲突。该实验使用同进程面板，不能作为真实桌面的错误率。
 
-[EMV 0.6.1 已有记录](https://github.com/Sskift/EMV/blob/cd427f1368a2b7afbeac4801d40b7fabd07a7832/docs/desktop-06.md#L45-L63) 中，按键和连续模式切换应用各成功 15/18，音尾到系统激活请求的 P50 分别是 337 和 708 毫秒。连续模式有从音尾算起的 680 毫秒续说保护。此类应用切换无需控件树，不能指望节点缓存缩短保护时间。点名应用后再点击时，基准代码已经在 [激活返回处](https://github.com/Sskift/EMV/blob/cd427f1368a2b7afbeac4801d40b7fabd07a7832/Sources/EMV/Controller.swift#L1536-L1556) 记录首发。要判断最后那个按钮有多快，需单独记目标事件。
+## EMV 0.6.6 的多窗口改动
 
-建议用同一批离线音频和固定测试窗口交替运行现有逻辑、只提前读树、提前读树并按通知失效三组。分别覆盖当前窗口、点名后台应用、同应用多文档和滚动列表。另加切换标签、重名控件、漏通知、弹出保存面板、取消和应用重启。每组同时记录以下数据。
+1. **共享主面板初选时的窗口列表。** 用户从 EMV 主窗口说「点击增加计数」时，目标沿用开始指令时锁定的外部文档。0.6.5 先通过 [actionWindow](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/WindowActions.swift#L37-L52) 取一次窗口列表，再为[切换计划](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Controller.swift#L1625-L1656) 取第二次。0.6.6 的[窗口计划](https://github.com/Sskift/EMV/blob/8d724b39576ffcde5cca677f7f317996ebc93be6/Sources/EMV/WindowActions.swift#L411-L426)保留原锚点，复用同一份初选快照。调用方要核对目标 PID，原应用名、标题、锚点和窗口身份都要吻合。正式切换前独立复核，切换后再回读。
+2. **聚焦时优先匹配唯一完整标题。** 借鉴 SKFIY-NEXT 的 [chooseWindow](https://github.com/Sskift/skfiy-next/blob/e2918e79da7e3e0a0bc2cbd4341940f28e7fe7df/Sources/SkfiyKit/AppState.swift#L505-L522)。同时存在「项目」和「项目归档」时，指定「项目」可以直接定位前者。若有多个完整匹配，或只给片段且有多扇窗符合，继续停止。标题比较忽略大小写、全半角和首尾空白。关闭、最小化、恢复、缩放及全屏的歧义检查维持原样。
 
-- 单调时钟记录音尾、转写定稿、预取开始和就绪、目标复核、应用激活请求、目标控件派发、控件收到事件和结果核实。指针首帧与人工确认等待单列。
-- 主指标用音尾到首个正确目标事件的 P50、P95，以及全部请求中 500 毫秒与 1 秒内正确派发的比例。失败和取消保留在相应任务的分母里，另报错误派发和重复派发。
-- 按任务配对计算节省的时间，分别报告控件树实际加载次数、复用次数、超时、失效原因、未完成的预取和冷启动。若读取已完全藏在说话期间，缓存可能只降低系统负载。若定稿后仍在等控件树，才有机会直接缩短等待。
+[窗口回归](../Tests/Windows/WindowActionsTests.swift)模拟 1、3、40 个同名文档，指定同一窗口身份和标题。首次回读成功时，初选、切换前复核和切换后回读合计从 4 次窗口快照降到 3 次。[MacWindows.snapshot](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/WindowActions.swift#L867-L939) 对应用根节点和窗口列表中每扇窗分别批量读属性，还可能读取焦点元素及其顶层。列表有 40 扇窗时，少取一次完整快照可省掉至少 41 次批量属性调用。这里测量的是模拟读取次数，未实测节省的毫秒数。原窗口的初始锁定、切换后读树和派发保护仍然存在。
+
+3. **保留后台时的切换能力。** 已打开桌面控制并明确点名应用时，[激活路径](https://github.com/Sskift/EMV/blob/8d724b39576ffcde5cca677f7f317996ebc93be6/Sources/EMV/WindowActions.swift#L898-L929)在发起切换前判断目标是否支持写入 AXFrontmost。只有确认不支持时才采用另一种方法，不重复发送不确定的请求。唤起应用后还要核对原进程及窗口。
+
+[真实操作](desktop-066.md)中，从外部程序切到系统计算器并算出 8+6，定稿后 81 ms 发起切换，258 ms 发出首个数字，505 ms 发出等号，读回结果 14。反方向切回测试窗口并点击计数按钮分别为 78 和 163 ms。这些都是单次文字指令的时间。
+
+[两个独立进程的同步读数](desktop-066.md#每-24-毫秒读前台是否可靠)显示，即使查询间隔小于 27 ms，未订阅系统切换通知的进程也可能持续返回上一个应用。只有读取而缺少有效更新，会影响本机调用和外置 MCP 服务两种实现。通知本身仍然不能替代发键前的目标检查。
+
+## 500 毫秒应该看哪一个时间
+
+[0.6.5 的派发记录](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/EMV/Controller.swift#L1009-L1024)中，面板的[本次时间线](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/VoiceCore/DispatchHistory.swift#L1-L33)可分别显示切窗请求、首个目标动作、多步命令的末次动作。历史分组只记录每条语音指令的首个系统动作，可能是激活请求。跨应用指令是否在 500 ms 内命中，应以音尾到首个正确目标按键或点击为准，再单独记录目标程序何时出现预期变化。
+
+历史安装版从系统计算器切到已知文本编辑文档，分别做全选、文首、文末。以下是同一任务逐对比较后节省时间的中位数。起点是**完整文字指令可用**，没有播放语音或调用模型。
+
+| 版本与原始记录 | 完整配对 | 发起切换 | 发目标按键 | 读到正确选区 |
+|---|---:|---:|---:|---:|
+| [0.6.3](desktop-06.md#真实切换与发键分开比较) | 15 | 44.5 ms | 21.7 ms | 9.1 ms |
+| [0.6.4](desktop-064.md#真实计算器切换到文本编辑) | 3 | 71.93 ms | 76.88 ms | 71.74 ms |
+
+预读提前量由测试程序提供，约 300 ms。0.6.3 的 31 次尝试中一次因安全输入中断，15 次预读中 14 次命中，未命中那次仍在配对内。0.6.4 的 6 次均读到预期选区。两个版本的样本量和运行环境不同，不宜据此判断版本间加速幅度。0.6.6 的批量诊断有大量中断，完整批次分别关闭了预读或开启性能采样，未混入这个配对表。
+
+下一轮应分别测量点名应用和从主面板沿用上一文档两条路径，交替执行相同的单窗、多窗、同名和切换标签任务。把错误、取消和超时纳入总请求数，同时记录按键提交与连续聆听两种模式的音尾、定稿、切窗、目标派发和回读时间。[连续模式的 680 ms 续说保护](https://github.com/Sskift/EMV/blob/11de41a65444533076efca8359ddbaf1c01ea918/Sources/VoiceCore/CorrectionFence.swift#L13-L24)与识别并行，单独加速窗口查询不能消除这段等待。

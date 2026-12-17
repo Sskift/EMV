@@ -1,10 +1,12 @@
 """Offline regression tests for the paired TextEdit evidence and timing denominator."""
 import contextlib
 import io
+import json
 import unittest
 from collections import Counter
 
 import desktop_report as audit
+import front_report as front
 import named_editor_report as named
 
 
@@ -150,6 +152,69 @@ class NamedTests(unittest.TestCase):
             named.interrupted([first, first])
         with self.assertRaises(ValueError):
             named.verify([first, *self.rows[1:]])
+
+    def test_stopped_trials_preserve_their_own_denominator(self):
+        first, second = [
+            {**{k: v for k, v in row.items() if k in named.STOP_FIELDS},
+             "verified": False, "stage": "window"}
+            for row in self.rows[:2]
+        ]
+        run = [self.rows[0], second]
+        result = io.StringIO()
+        with contextlib.redirect_stdout(result):
+            named.report_attempts([[first], run, self.rows])
+        report = result.getvalue()
+        for line in ("Complete batches 1 / 3", "verified / attempted: 7 / 9",
+                     "stopped at window 2", "early draft True prefetch used 4 verified 3 / 4",
+                     "select verified only 3", "docend verified only 2"):
+            self.assertIn(line, report)
+        self.assertNotIn("paired median", report)
+        with self.assertRaises(ValueError):
+            named.verify(run)
+        for bad in ([], [self.rows[0]], [first, self.rows[1]], [*run, *self.rows[2:]],
+                    [second], [*self.rows, second]):
+            with self.subTest(length=len(bad)), self.assertRaises(ValueError):
+                named.verify(bad, allow_stops=True)
+        for field, v in (("stage", "range"), ("index", True), ("after_location", 1),
+                         ("prepare", False), ("verified", 0), ("before_length", 4),
+                         ("final_to_key_ms", 0), ("lead_ms", float("nan"))):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                named.verify([run[0], {**second, field: v}], allow_stops=True)
+
+    def test_installed_window_and_keypad_evidence(self):
+        # The first six stress batches failed in a window transition. A partial
+        # batch must remain visible even when later attempts are successful.
+        root = audit.ROOT / "desktop-06"
+        runs = [[json.loads(s) for s in (root / "named-066" / f"{i:02d}.ndjson").read_bytes().splitlines()]
+                for i in range(1, 19)]
+        counts = [len(named.verify(run, allow_stops=True)) for run in runs]
+        self.assertEqual(counts, [6 if i in (7, 13) else 1 if i == 5 else 2 for i in range(1, 19)])
+        self.assertTrue(all(run[-1]["stage"] == "window" for run in runs if len(run) < 6))
+        self.assertEqual(sum(r["verified"] for run in runs for r in run), 27)
+        self.assertTrue(all(not r["reused"] for n in (7, 10, 11) for r in runs[n-1]))
+        pads = [json.loads(s) for s in (root / "keypad-066.ndjson").read_bytes().splitlines()]
+        self.assertEqual(len(pads), 4)
+        for r in pads:
+            self.assertTrue(all(type(v) is int for v in r.values()))
+            for key in ("scan_us", "verify_us"):
+                self.assertGreater(r.pop(key), 0)
+            self.assertEqual(r, dict(controls=20, matches=1, same=1, complete=0, AXSubrole=4,
+                                     initial_attributes=1, recheck_attributes=1))
+
+    def test_passive_observer_timeline(self):
+        root = audit.ROOT / "desktop-06" / "front-066"
+        for index, n in [(16, 92), (17, 89), (18, 94)]:
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = front.summarize(root, index)
+            self.assertEqual(result["notify"][0], n)
+            self.assertEqual(result["poll"][0], n)
+            self.assertEqual(result["poll"][-1], 0)
+            self.assertEqual(result["notify"][-1], result["notify"][-2])
+            self.assertGreater(result["poll"][-2], 30)
+        rows = (root / "16-poll.txt").read_text().splitlines()
+        for bad in (rows[:-1], rows[::-1], ["42 note calc", *rows], [*rows, "nan read calc calc 1"]):
+            with self.assertRaises(ValueError):
+                front.parse(bad, False)
 
     def test_require_complete_and_ordered_evidence(self):
         for k, v in (("reused", True), ("before_length", audit.N), ("after_location", 1),

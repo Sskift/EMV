@@ -1,0 +1,2 @@
+{"document_length":3350,"final_to_switch_ms":180.74916672706604,"before_location":0,"after_location":0,"reused":false,"final_to_range_ms":340.16316664218903,"lead_ms":0.0050417184829711914,"prepare":false,"before_length":0,"verified":true,"after_length":3350,"index":0,"final_to_key_ms":266.63683342933655}
+{"before_location":0,"index":1,"document_length":3350,"lead_ms":309.87787485122681,"prepare":true,"before_length":3350,"stage":"window","verified":false,"reused":true}

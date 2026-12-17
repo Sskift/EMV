@@ -93,6 +93,8 @@ test-desktop-results:
 	python3 -B scripts/desktop_report.py
 	python3 -B scripts/named_editor_report.py --interrupted docs/data/desktop-06/named-063/01.ndjson docs/data/desktop-06/named-063/0[2-6].ndjson
 	python3 -B scripts/named_editor_report.py docs/data/desktop-06/named-064.ndjson
+	python3 -B scripts/named_editor_report.py --all-attempts docs/data/desktop-06/named-066/*.ndjson
+	python3 -B scripts/front_report.py docs/data/desktop-06/front-066 16 17 18
 
 .PHONY: test-window-text
 test-window-text:

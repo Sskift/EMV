@@ -11,25 +11,42 @@ KEYS = ("select", "docend", "docstart") * 2
 TIMES = ("final_to_switch_ms", "final_to_key_ms", "final_to_range_ms")
 FIELDS = set(TIMES) | set(("index prepare reused lead_ms verified document_length "
                            "before_location before_length after_location after_length").split())
+STOP_FIELDS = (FIELDS - set(TIMES) - {"after_location", "after_length"}) | {"stage"}
 
 
-def verify(records):
-    check(len(records) == 6, "requires six completed trials")
+def verify(records, *, allow_stops=False):
+    """The default paired analysis must never accept a partial run.
+
+    In the separate all-attempts analysis a batch can terminate with one
+    explicit stop. A missing tail without a stop is not a valid batch.
+    """
+    check(0 < len(records) <= len(KEYS), "invalid batch length")
+    stopped = allow_stops and records[-1].get("verified") is False
+    check(stopped or len(records) == len(KEYS), "requires six completed trials or a stop")
     prior = None
     for i, (r, goal) in enumerate(zip(records, KEYS)):
         ref = ("named", i)
-        check(set(r) == FIELDS and type(r["index"]) is int and r["index"] == i, ref)
-        check(r["verified"] is True and r["prepare"] is bool(i % 2), ref)
+        stop = stopped and i == len(records) - 1
+        check(set(r) == (STOP_FIELDS if stop else FIELDS), ref)
+        check(type(r["index"]) is int and r["index"] == i, ref)
+        check(r["verified"] is (not stop) and r["prepare"] is bool(i % 2), ref)
         check(type(r["reused"]) is bool and (r["prepare"] or not r["reused"]), ref)
         check(type(r["document_length"]) is int and r["document_length"] == N, ref)
-        for k in (*TIMES, "lead_ms"):
+        for k in (("lead_ms",) if stop else (*TIMES, "lead_ms")):
             check(type(r[k]) in (int, float) and math.isfinite(r[k]) and r[k] >= 0, ref)
-        check(0 < r[TIMES[0]] <= r[TIMES[1]] <= r[TIMES[2]], ref)
-        for k in ("before_location", "before_length", "after_location", "after_length"):
+        for k in ("before_location", "before_length"):
             check(type(r[k]) is int and 0 <= r[k] <= N, ref)
         start = (r["before_location"], r["before_length"])
-        end = (r["after_location"], r["after_length"])
         check(sum(start) <= N and (prior is None or prior == start), ref)
+        if stop:
+            # Only these two stages omit the entire receipt. Never treat
+            # "window" as evidence that no activation request was sent.
+            check(r["stage"] in ("window", "key"), ref)
+            continue
+        check(0 < r[TIMES[0]] <= r[TIMES[1]] <= r[TIMES[2]], ref)
+        for k in ("after_location", "after_length"):
+            check(type(r[k]) is int and 0 <= r[k] <= N, ref)
+        end = (r["after_location"], r["after_length"])
         check(end != start and end == GOALS[goal], ref)
         prior = end
     return records
@@ -53,6 +70,28 @@ def load(path):
     return verify([json.loads(s) for s in path.read_bytes().splitlines()])
 
 
+def report_attempts(runs):
+    rows = [r for run in runs for r in verify(run, allow_stops=True)]
+    check(rows, "no trials")
+    complete = sum(run[-1]["verified"] for run in runs)
+    passed = [r for r in rows if r["verified"]]
+    print("Complete batches", complete, "/", len(runs))
+    print("All attempts, verified / attempted:", len(passed), "/", len(rows))
+    for stage in ("window", "key"):
+        print("stopped at", stage, sum(r.get("stage") == stage for r in rows))
+    for prepare in (False, True):
+        group = [r for r in rows if r["prepare"] is prepare]
+        print("early draft", prepare, "prefetch used", sum(r["reused"] for r in group),
+              "verified", sum(r["verified"] for r in group), "/", len(group))
+    # Different target distributions in stopped batches cannot be paired.
+    # Attribute latency to each actual task, never to an incomplete pair.
+    for goal in dict.fromkeys(KEYS):
+        group = [r for r in passed if KEYS[r["index"]] == goal]
+        if group:
+            print(goal, "verified only", len(group),
+                  {k: round(statistics.median(r[k] for r in group), 3) for k in TIMES})
+
+
 def report(runs):
     # Group by assignment. A missed read in the prefetch group stays there.
     all_rows = [row for run in runs for row in verify(run)]
@@ -73,10 +112,16 @@ def report(runs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", type=Path, nargs="+")
-    parser.add_argument("--interrupted", type=Path, help="First attempt halted before key dispatch")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--interrupted", type=Path, help="First attempt halted before key dispatch")
+    mode.add_argument("--all-attempts", action="store_true",
+                      help="Include runs stopped at window/key. Do not compute paired savings.")
     args = parser.parse_args()
     paths = [*args.runs] + ([args.interrupted] if args.interrupted else [])
     check(len({p.resolve() for p in paths}) == len(paths), "duplicate inputs")
+    if args.all_attempts:
+        report_attempts([[json.loads(s) for s in p.read_bytes().splitlines()] for p in paths])
+        raise SystemExit(0)
     runs = [load(p) for p in args.runs]
     failed = interrupted([json.loads(s) for s in args.interrupted.read_bytes().splitlines()]) if args.interrupted else 0
     verified = sum(map(len, runs))
