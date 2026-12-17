@@ -24,3 +24,19 @@ sed '/^import ApplicationServices$/d' Sources/EMV/NumberSelection.swift > "$tmp/
 swiftc -parse-as-library -I "$tmp" "$tmp/libVoiceCore.a" "$tmp"/{Desktop,NumberSelection}.swift \
   Tests/DesktopGuard/FakePlatform.swift Tests/NumberSelection/Check.swift -o "$tmp/numbers"
 "$tmp/numbers"
+
+swiftc -parse-as-library -I "$tmp" "$tmp/libVoiceCore.a" "$tmp/Desktop.swift" \
+  Tests/DesktopGuard/FakePlatform.swift Tests/LiveVerification/SelectionRefresh.swift \
+  -o "$tmp/refresh"
+if [[ "$#" -eq 1 && "$1" == "--compare-refresh" ]]; then
+  "$tmp/refresh" --compare
+else
+  "$tmp/refresh"
+fi
+
+# The AX transport is still simulated. Only this last executable links
+# AppKit for two local, never-shown text editors.
+swiftc -parse-as-library -I "$tmp" "$tmp/libVoiceCore.a" "$tmp/Desktop.swift" \
+  Tests/DesktopGuard/FakePlatform.swift Tests/LiveVerification/HiddenSelection.swift \
+  -o "$tmp/selection"
+"$tmp/selection"

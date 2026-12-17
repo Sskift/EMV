@@ -10,7 +10,20 @@ import front_report as front
 import named_editor_report as named
 import panel_report as panel
 import prefetch_report as prefetch
+import selection_report
 import window_receipts as receipt
+
+
+class SelectionRefresh(unittest.TestCase):
+    def test_require_pairs_and_both_schedules(self):
+        raw = selection_report.SOURCE.read_text().splitlines()
+        self.assertEqual(len(selection_report.read(raw)), 24)
+        for rows in (raw[1:], raw[:-1], raw + [raw[1]], raw[:1] + [raw[2], raw[1]] + raw[3:]):
+            with self.assertRaises(ValueError):
+                selection_report.read(rows)
+        for row in ("1,0,1,0,225", "1,0,3,3,219", "1,0,3,3,nan", "1,0,3,3,inf", raw[2]):
+            with self.assertRaises(ValueError):
+                selection_report.read(raw[:1] + [row] + raw[2:])
 
 
 class TargetReceipts(unittest.TestCase):

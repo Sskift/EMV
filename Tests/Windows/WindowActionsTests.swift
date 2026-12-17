@@ -444,6 +444,69 @@ private final class Suite {
       }
     }
 
+    // The foreground fixture loses the next AX snapshot five times.
+    // In the background the app has no AX focus, returns the reverse order,
+    // and stalls twice for the native 120 ms timeout. A fully valid read
+    // then takes 60 ms. Neither pattern permits a second press on a window.
+    for foreground in [true, false] {
+      let sim = fixture()
+      let order = foreground ? [1, 2] : [2, 1]
+      if !foreground {
+        sim.front = 72
+        sim.state.items.reverse()
+        sim.state.focused = nil
+        sim.afterSend = nil
+      }
+      let misses = foreground ? 5 : 2
+      sim.duringRead = {
+        if (4..<(4 + misses)).contains($0.reads) {
+          if !foreground { Thread.sleep(forTimeInterval: 0.12) }
+          $0.transientReads = 1
+        } else if !foreground && $0.reads == 4 + misses {
+          Thread.sleep(forTimeInterval: 0.06)
+        }
+      }
+      let plan = try sim.prepare(.closeAll, app: pair.name)
+      let result = try await plan.execute(confirmed: true, using: sim, sourcePID: sim.front)
+      check(result.success && result.acceptedCloseRequests == 2, "recover a busy snapshot")
+      check(
+        sim.reads == 5 + misses && sim.events == order && sim.buttonReads == order,
+        "complete reread, one dispatch per approved window")
+    }
+
+    // A newly available read after the old retry limit still has to pass
+    // the full policy. In particular, never wait out an observed sheet.
+    let sheet = fixture()
+    sheet.duringRead = {
+      if (4...8).contains($0.reads) { $0.transientReads = 1 }
+      $0.state.modal = $0.reads == 9
+    }
+    let interrupted = try await confirm(sheet)
+    check(
+      interrupted.interrupted && interrupted.completed == 1 && sheet.reads == 9
+        && sheet.events == [1] && sheet.buttonReads == [1], "stop on a late save sheet")
+
+    for stale in [false, true] {
+      let sim = fixture()
+      sim.duringButtonRead = { _, id in
+        if id == 2 { throw WindowReadInProgress(site: .button, invalidated: stale) }
+      }
+      let result = try await confirm(sim, 0)
+      check(
+        result.interrupted && result.message.contains("关闭按钮")
+          && result.message.contains(stale ? "引用已失效" : "未能读取")
+          && !result.message.contains("晴天") && sim.events == [1], "anonymous stage of failure")
+    }
+
+    // A successful but late retry is not usable for dispatch.
+    let late = fixture()
+    late.duringRead = {
+      if $0.reads == 4 { $0.transientReads = 1 }
+      if $0.reads == 5 { Thread.sleep(forTimeInterval: 0.08) }
+    }
+    let expired = try await confirm(late, 60)
+    check(expired.interrupted && expired.completed == 1 && late.events == [1], "elapsed budget")
+
     let changes: [(String, (Simulation) -> Void)] = [
       ("sheet", { $0.state.modal = true }),
       ("title", { $0.state.items[0] = Simulation.item(2, "新文档") }),
@@ -481,7 +544,7 @@ private final class Suite {
       sim.duringRead = { if $0.reads >= 4 { $0.transientReads = 1 } }
       let result = try await confirm(sim, ms)
       check(sim.events == [1] && result.interrupted && result.completed == 1, "bounded retries")
-      check(ms == 0 ? sim.reads == 4 : (5...8).contains(sim.reads), "bounded read count")
+      check(ms == 0 ? sim.reads == 4 : (5...10).contains(sim.reads), "bounded read count")
     }
     let first = fixture()
     first.duringRead = { if $0.reads == 2 { $0.transientReads = 1 } }

@@ -1,5 +1,18 @@
 # 在 macOS 上复查 EMV 0.6 系列
 
+## 0.6.9 离屏输入与控件刷新
+
+运行 `make desktop-guard-test` 即可验证离屏的 AppKit 编辑区。脚本把跨进程 AX 调用替换为内存夹具，仅将选区和文字的设置与读回转给当前进程中的编辑器。它还用相同的静态控件树分别跑一次通用轮询和已确认选区后的立即刷新。
+
+要复测 [24 对刷新时间](../../docs/desktop-069.md#哪一段等待缩短了)，在仓库根目录执行以下命令。计时只含从已得到全选回执到准备下一步之间的刷新。测试输出使用临时目录，保留仓库里的基线。
+
+```sh
+run_dir="$(mktemp -d)"
+./scripts/check-desktop-guard.sh --compare-refresh > "$run_dir/check.log"
+sed -n '/^pair,verified,scans,validations,refresh_ms$/,/^24,0,3,3,/p' "$run_dir/check.log" > "$run_dir/refresh.csv"
+python3 -B scripts/selection_report.py "$run_dir/refresh.csv"
+```
+
 ## 从原始数据重算
 
 `make test-desktop-results test-miniwob` 离线复核逐条 CSV、相同声音配对、时间戳、网页奖励和中文回归。无需账号，不会打开应用。指标定义和限制见[安装版实测](../../docs/desktop-06.md)。

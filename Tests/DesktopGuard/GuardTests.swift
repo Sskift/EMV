@@ -28,7 +28,378 @@ private final class Checks {
     try Desktop.execute(.type(value), Fixture.current.scene, point: .zero)
   }
 
+  func selecting() async throws {
+    let range = "AXSelectedTextRange"
+    let count = "AXNumberOfCharacters"
+    let one = ["AXSelectedTextRange:Editor B"]
+    let shortcut = ["keyDown", "keyUp"]
+    check(
+      Delivery.SelectionResult.verified.confirmed
+        && Delivery.SelectionResult.alreadySelected.confirmed
+        && !Delivery.SelectionResult.shortcutOnly.confirmed
+        && !Delivery.SelectionResult.empty.confirmed,
+      "only a confirmed nonempty selection can advance model history")
+    func fixture(_ n: Int = 9, _ location: Int = 9, _ length: Int = 0) -> Fixture {
+      let f = Fixture.reset()
+      f.fieldB[count] = NSNumber(value: n)
+      f.fieldB[range] = NSValue(range: NSRange(location: location, length: length))
+      f.inspectRead = { keys in
+        precondition(!keys.contains("AXValue") && !keys.contains("AXSelectedText"))
+      }
+      return f
+    }
+    func select(_ f: Fixture) throws -> Delivery {
+      try Desktop.execute(.key(.selectAll), f.scene, point: .zero)
+    }
+    for role in ["AXTextField", "AXSearchField", "AXTextArea"] {
+      let f = fixture(8, 1, 2)
+      f.fieldB["AXRole"] = role as NSString
+      let result = try select(f)
+      check(result.selection == .verified && result.sent != nil, "native selection \(role)")
+      check(
+        f.events == one
+          && (f.fieldB[range] as? NSValue)?.rangeValue == NSRange(location: 0, length: 8),
+        "one full range write")
+      let already = try select(f)
+      check(
+        already.selection == .alreadySelected && already.sent == nil && f.events == one,
+        "no fake dispatch for existing selection")
+    }
+    let blank = fixture(0, 0, 0)
+    let empty = try select(blank)
+    check(
+      empty.selection == .empty && empty.sent == nil && empty.pin == nil && blank.events.isEmpty,
+      "empty field")
+    for mode in 0..<5 {
+      let f = fixture()
+      switch mode {
+      case 0: f.fieldB[range] = nil
+      case 1: f.fieldB[count] = nil
+      case 2: f.writable = false
+      case 3: f.settableResult = .attributeUnsupported
+      default: f.root["AXFocusedUIElement"] = f.button
+      }
+      let result = try select(f)
+      check(
+        f.events == shortcut && result.selection == .shortcutOnly && result.sent != nil
+          && result.pin == nil,
+        "only absent range or non-editor uses shortcut \(mode)")
+    }
+    for mode in 0..<18 {
+      let f = fixture()
+      switch mode {
+      case 0: f.fieldB["AXSubrole"] = "AXSecureTextField" as NSString
+      case 1: f.fieldB["AXProtectedContent"] = NSNumber(value: true)
+      case 2: f.fieldB[range] = f.errorField
+      case 3: f.fieldB[count] = NSNumber(value: -1)
+      case 4: f.fieldB[count] = NSNumber(value: true)
+      case 5: f.fieldB[count] = NSNumber(value: 2.5)
+      case 6: f.fieldB[range] = NSValue(point: CGPoint.zero)
+      case 7: f.fieldB[range] = NSValue(range: NSRange(location: Int.max, length: 1))
+      case 8: f.fieldB[range] = NSValue(range: NSRange(location: 1, length: Int.max))
+      case 9: f.fieldB[count] = NSNumber(value: NSNotFound)
+      case 10: f.settableResult = .cannotComplete
+      case 11:
+        f.fieldB[range] = nil
+        f.fieldB[count] = NSNumber(value: -5)
+      case 12:
+        f.fieldB[count] = nil
+        f.fieldB[range] = NSValue(point: .zero)
+      case 13: f.fieldB["AXProtectedContent"] = "false" as NSString
+      case 14: f.fieldB["AXEnabled"] = "true" as NSString
+      case 15: f.fieldB["AXFocused"] = kCFBooleanFalse
+      case 16: f.fieldB["AXSubrole"] = NSNumber(value: 1)
+      default: f.fieldB["AXEnabled"] = NSNumber(value: false)
+      }
+      try blocked("invalid selection metadata \(mode)") { try select(f) }
+    }
+    let changes: [(Fixture) -> Void] = [
+      { $0.root["AXFocusedUIElement"] = $0.fieldA },
+      { $0.fieldB["AXSubrole"] = "AXSecureTextField" as NSString },
+      { $0.fieldB["AXWindow"] = $0.a }, { $0.fieldB["AXTopLevelUIElement"] = $0.sheet },
+      { $0.fieldB["AXRole"] = "AXSearchField" as NSString },
+      { $0.fieldB[count] = NSNumber(value: 10) },
+      { $0.fieldB[range] = NSValue(range: NSRange(location: 0, length: 2)) },
+      { $0.b["AXTitle"] = "changed" as NSString }, { $0.fieldB.pid -= 1 },
+      { $0.secure = true }, { $0.trusted = false }, { $0.front = false },
+      { $0.instance += 1 }, { $0.ended = true },
+    ]
+    for (i, change) in changes.enumerated() {
+      let f = fixture()
+      f.inspectWritable = { [unowned f] in change(f) }
+      try blocked("selection changed before write \(i)") { try select(f) }
+      let g = fixture()
+      g.onSelectionWrite = { [unowned g] selected in
+        g.fieldB[range] = NSValue(range: selected)
+        change(g)
+      }
+      try blocked("selection changed after write \(i)", one, contains: "未能核实选区") {
+        try select(g)
+      }
+    }
+    let ignored = fixture()
+    ignored.onSelectionWrite = { _ in }
+    try blocked("ignored selection", one, contains: "未能核实选区") { try select(ignored) }
+    let timeout = fixture()
+    timeout.writeResult = .cannotComplete
+    try blocked("never retry a range write", one, contains: "没有重复") { try select(timeout) }
+    for mode in 0..<10 {
+      let f = fixture(9, mode == 8 ? 0 : 9, mode == 8 ? 9 : 0)
+      if mode == 9 {
+        f.fieldB[count] = NSNumber(value: 0)
+        f.fieldB[range] = NSValue(range: .init())
+      }
+      f.writable = mode != 0 && mode != 1
+      var round = 0
+      f.onSelectionRead = { [unowned f] in
+        round += 1
+        guard round == ((mode == 6 || mode == 7) ? 4 : 2) else { return }
+        switch mode {
+        case 0, 2: f.fieldB["AXSubrole"] = "AXSecureTextField" as NSString
+        case 1, 3: f.fieldB["AXProtectedContent"] = kCFBooleanTrue
+        case 4: f.fieldB["AXEnabled"] = kCFBooleanFalse
+        case 5: f.trusted = false
+        case 6, 8: f.fieldB[range] = NSValue(range: NSRange(location: 9, length: 0))
+        default: f.fieldB[count] = NSNumber(value: 10)
+        }
+      }
+      try blocked(
+        "selection changed in final metadata batch \(mode)", (6...7).contains(mode) ? one : []
+      ) {
+        try select(f)
+      }
+    }
+    // The first read establishes a binding. A preflight and an independent
+    // readback bracket the (potentially slow) sheet check with editor reads.
+    for readAt in [2, 4] {
+      let transitions: [(Fixture) -> Void] = [
+        { f in
+          let other = AXUIElement("Other", role: "AXTextArea")
+          other["AXWindow"] = f.b
+          f.root["AXFocusedUIElement"] = other
+        },
+        { $0.root["AXFocusedWindow"] = $0.a },
+        { $0.b["AXTitle"] = "Other" as NSString },
+        { $0.b["AXSheets"] = [$0.sheet] as NSArray },
+        { $0.b["AXProtectedContent"] = kCFBooleanTrue },
+        { $0.secure = true }, { $0.instance += 1 }, { $0.trusted = false },
+        { $0.fieldB.pid -= 1 },
+      ]
+      for (i, change) in transitions.enumerated() {
+        let f = fixture()
+        var round = 0
+        f.onSelectionRead = { [unowned f] in
+          round += 1
+          if round == readAt { change(f) }
+        }
+        try blocked("binding changed in editor batch \(readAt)/\(i)", readAt == 2 ? [] : one) {
+          try select(f)
+        }
+      }
+    }
+    for missing in [count, range, "both"] {
+      for stable in [false, true] {
+        let f = fixture()
+        if missing != range { f.fieldB[count] = nil }
+        if missing != count { f.fieldB[range] = nil }
+        f.root["AXMainWindow"] = f.b
+        if stable {
+          f.root["AXFocusedWindow"] = nil
+          let receipt = try select(f)
+          check(receipt.selection == .shortcutOnly && f.events == shortcut, "main only \(missing)")
+        } else {
+          var n = 0
+          f.onSelectionRead = { [unowned f] in
+            n += 1
+            if n == 2 { f.root["AXFocusedWindow"] = nil }
+          }
+          try blocked("focus must not downgrade to main \(missing)") { try select(f) }
+        }
+      }
+    }
+    let measured = fixture()
+    var reads = 0
+    var beforeWrite = 0
+    measured.inspectRead = { keys in
+      precondition(!keys.contains("AXValue") && !keys.contains("AXSelectedText"))
+      reads += 1
+    }
+    measured.onSelectionWrite = { [unowned measured] value in
+      beforeWrite = reads
+      measured.fieldB[range] = NSValue(range: value)
+    }
+    let observed = try select(measured)
+    check(observed.selection == .verified && measured.events == one, "one verified AX write")
+    check(beforeWrite <= 9 && reads <= 14, "bounded editor reads for a simple text area")
+    for before in [true, false] {
+      try await Task {
+        let f = fixture()
+        func cancel() { withUnsafeCurrentTask { $0?.cancel() } }
+        if before { f.inspectWritable = cancel } else { f.onSelectionWrite = { _ in cancel() } }
+        try self.blocked("selection cancellation", before ? [] : one) { try select(f) }
+      }.value
+    }
+  }
+
+  func afterSelection() throws {
+    let range = "AXSelectedTextRange"
+    let length = "AXNumberOfCharacters"
+    let one = ["AXSelectedTextRange:Editor B"]
+    func anchor() throws -> (Fixture, Delivery.SelectionPin) {
+      let f = Fixture.reset()
+      f.fieldB[length] = NSNumber(value: 9)
+      f.fieldB[range] = NSValue(range: NSRange(location: 9, length: 0))
+      f.inspectRead = { keys in
+        precondition(!keys.contains("AXValue") && !keys.contains("AXSelectedText"))
+      }
+      let result = try Desktop.execute(.key(.selectAll), f.scene, point: .zero)
+      guard let pin = result.pin else { fatalError("verified selection needs a binding") }
+      return (f, pin)
+    }
+    for i in 0..<6 {
+      let (f, pin) = try anchor()
+      var next = f.scene
+      switch i {
+      case 0: next.pid -= 1
+      case 1: next.window = f.a
+      case 2: next.scannedTitle = "another tab"
+      case 3: next.blockingSheet = true
+      case 4: next.bundle = "another.app"
+      default: f.ended = true
+      }
+      try blocked("cannot plan on a different surface \(i)", one) {
+        try pin.checkRefresh(from: f.scene, to: next)
+        return Delivery("unexpected")
+      }
+    }
+    for action in [Action.type("OK"), .key(.copy)] {
+      for i in 0..<12 {
+        let (f, pin) = try anchor()
+        try pin.checkRefresh(from: f.scene, to: f.scene)
+        switch i {
+        case 0:
+          _ = try Desktop.execute(action, f.scene, point: .zero, afterSelection: pin)
+          let expected = action == .key(.copy) ? ["keyDown", "keyUp"] : ["AXSelectedText:Editor B"]
+          check(f.events == one + expected, "confirmed selection can advance")
+          continue
+        case 1: f.instance += 1
+        case 2: f.fieldB[range] = NSValue(range: NSRange(location: 1, length: 8))
+        case 3:
+          f.fieldB[length] = NSNumber(value: 10)
+          f.fieldB[range] = NSValue(range: NSRange(location: 0, length: 10))
+        case 4: f.fieldB["AXRole"] = "AXSearchField" as NSString
+        case 5: f.fieldB["AXSubrole"] = "AXSecureTextField" as NSString
+        case 6: f.fieldB[range] = nil
+        case 7: f.fieldB[length] = nil
+        case 8: f.b["AXSheets"] = [f.sheet] as NSArray
+        case 9: f.root["AXFocusedUIElement"] = f.button
+        case 10: f.b["AXTitle"] = "another tab" as NSString
+        default:
+          let other = AXUIElement("Identical metadata", role: "AXTextArea")
+          other.attributes = f.fieldB.attributes
+          f.root["AXFocusedUIElement"] = other
+        }
+        try blocked("model/approval gap must not redirect selection \(i)", one) {
+          try Desktop.execute(action, f.scene, point: .zero, afterSelection: pin)
+        }
+      }
+    }
+    let (changed, prior) = try anchor()
+    changed.inspectWritable = { [unowned changed] in
+      changed.fieldB[range] = NSValue(range: NSRange(location: 9, length: 0))
+    }
+    try blocked("selection collapsed while checking native input", one) {
+      try Desktop.execute(.type("OK"), changed.scene, point: .zero, afterSelection: prior)
+    }
+    let (unicode, pin) = try anchor()
+    unicode.writable = false
+    unicode.afterBatch = { [unowned unicode] in
+      unicode.fieldB[range] = NSValue(range: NSRange(location: 20, length: 0))
+      unicode.fieldB[length] = NSNumber(value: 20)
+    }
+    let literal = String(repeating: "A", count: 23)
+    let receipt = try Desktop.execute(
+      .type(literal), unicode.scene, point: .zero, afterSelection: pin)
+    check(
+      receipt.route == "CGUnicode" && unicode.batches.map(\.count) == [20, 3],
+      "only the first chunk replaces the verified selection")
+  }
+
+  func resolvedWindows() throws {
+    let messages = [
+      "目标应用已退出", "桌面控制已关闭", "辅助功能权限", "前台应用已变化", "前台应用已变化",
+      "未能核实目标窗口", "控件属性读取失败", "目标窗口已切换", "控件树读取失败", "已达扫描上限",
+    ]
+    for (index, message) in messages.enumerated() {
+      let f = Fixture.reset()
+      let app = NSRunningApplication()
+      var context = f.scene
+      switch index {
+      case 0: f.ended = true
+      case 1: break
+      case 2: f.trusted = false
+      case 3: f.front = false
+      case 4: f.instance += 1
+      case 7: context.window = f.a
+      default:
+        context.window = nil
+        if index == 6 { context.scanIssue = .attributes }
+        if index == 8 { context.scanIssue = .structure }
+        if index == 9 { context.scanIssue = .budget }
+      }
+      try blocked("resolution error \(index)", contains: message) {
+        try context.verifyResolvedWindow(f.b, owner: app, drive: true, enabled: index != 1)
+        return Delivery("unexpected")
+      }
+    }
+    let f = Fixture.reset()
+    let app = NSRunningApplication()
+    try f.scene.verifyResolvedWindow(f.b, owner: app, drive: true, enabled: true)
+    f.front = false
+    try f.scene.verifyResolvedWindow(f.b, owner: app, drive: false, enabled: false)
+    check(f.events.isEmpty, "preview may resolve a background target without invoking it")
+  }
+
   func writing() throws {
+    let invalid: [(Fixture) -> Void] = [
+      { $0.fieldB["AXWindow"] = "bad" as NSString },
+      { $0.fieldB["AXTopLevelUIElement"] = "bad" as NSString },
+      { $0.fieldB["AXFocused"] = kCFBooleanFalse },
+      { $0.fieldB["AXSubrole"] = "AXSheet" as NSString },
+      { $0.fieldB["AXSubrole"] = NSNumber(value: 3) },
+      { $0.fieldB["AXProtectedContent"] = "false" as NSString },
+      { $0.fieldB["AXEnabled"] = "yes" as NSString },
+      { $0.fieldB["AXHidden"] = kCFBooleanTrue },
+      { $0.fieldB["AXVisible"] = kCFBooleanFalse },
+      { $0.b["AXSubrole"] = NSNumber(value: 1) },
+      { $0.b["AXHidden"] = kCFBooleanTrue },
+      { $0.b["AXVisible"] = kCFBooleanFalse },
+      { $0.b["AXProtectedContent"] = kCFBooleanTrue },
+      { $0.b["AXSheets"] = [$0.sheet] as NSArray },
+      { $0.fieldB["AXEnabled"] = kCFBooleanFalse },
+      { $0.fieldB["AXSubrole"] = "AXSecureTextField" as NSString },
+      { $0.fieldB["AXProtectedContent"] = kCFBooleanTrue },
+      { $0.trusted = false }, { $0.instance += 1 }, { $0.secure = true },
+    ]
+    for (index, change) in invalid.enumerated() {
+      for action in [Action.key(.selectAll), .type("test")] {
+        for when in [1, 2] {
+          let f = Fixture.reset()
+          f.fieldB["AXNumberOfCharacters"] = NSNumber(value: 9)
+          f.fieldB["AXSelectedTextRange"] = NSValue(range: NSRange(location: 9, length: 0))
+          var n = 0
+          f.inspectRead = { [unowned f] keys in
+            precondition(!keys.contains("AXValue") && !keys.contains("AXSelectedText"))
+            guard keys.contains("AXSheets") else { return }
+            n += 1
+            if n == when { change(f) }
+          }
+          try blocked("input metadata changed during window check \(index)/\(when)") {
+            try Desktop.execute(action, f.scene, point: .zero)
+          }
+        }
+      }
+    }
     for missing in ["", "AXWindow", "AXTopLevelUIElement"] {
       let f = Fixture.reset()
       if !missing.isEmpty { f.fieldB[missing] = nil }
@@ -1020,6 +1391,386 @@ private final class Checks {
     }
     // Start with the previous result visible, without ever reading its value.
     let phrase = "点击数字七，然后点击加号，再点击数字五，再点击等号"
+    for duplicate in [false, true] {
+      let (f, _, keys, _, _) = sample()
+      var context = f.scene
+      context.bundle = bundle
+      var first = Desktop.scan(context, activatedCalculator: NSRunningApplication())
+      guard let id = first.targets.first(where: { $0.name == "7" })?.id else {
+        fatalError("missing first key")
+      }
+      if duplicate {
+        first.calculatorRead?.groups[f.b] = [keys[7]]
+      } else {
+        first.calculatorRead?.groups.removeAll()
+      }
+      try blocked("ambiguous keypad binding", contains: "原键盘") {
+        _ = try first.bindFirstKey(id)
+        return Delivery("unexpected")
+      }
+    }
+    // Even a complete second read must not drop the first key's binding.
+    enum FirstPress: CaseIterable {
+      case ready, restored, readyNoPress, noPress, noReceipt, replacedOwner, spoof, secure, revoked
+      case hidden, invisible, disabled, covered, moved, otherPad, corruptPad, duplicateParent
+    }
+    for change in FirstPress.allCases {
+      let (f, pad, keys, side, mode) = sample()
+      let ready = change == .ready || change == .readyNoPress
+      if ready {
+        side["AXSubrole"] = nil
+        mode["AXSubrole"] = nil
+      } else {
+        keys[3]["AXHelp"] = f.errorField
+      }
+      f.hit = keys[7]
+      var context = f.scene
+      context.bundle = bundle
+      var first = Desktop.scan(context, activatedCalculator: NSRunningApplication())
+      guard let plan = try ExplicitSequence.parse(phrase, bundle: bundle, in: first.targets),
+        plan.boundKeypad, let action = try plan.action(at: 0, in: first.targets, checked: [:]),
+        case .click(let id) = action
+      else { fatalError("missing first key") }
+      try plan.preflight(in: first.targets, checked: [:])
+      try TargetCheck.verify(Step(action), text: plan.steps[0].command, targets: first.targets)
+      let next = try first.bindFirstKey(id)
+      check(
+        first.scanComplete == ready && first.calculatorRead?.firstKey == keys[7]
+          && next.calculatorLock?.pad == pad, "activate original keypad \(change)")
+      keys[3]["AXHelp"] = nil
+      side["AXSubrole"] = nil
+      mode["AXSubrole"] = nil
+      switch change {
+      case .ready, .restored:
+        let result = try Desktop.execute(action, first, point: .zero)
+        check(result.route == "AXPress" && f.events == ["AXPress:7"], "one first key \(change)")
+        check(
+          f.controlScans == (ready ? 1 : 2) && f.hitPoints.count == 1, "no extra scan \(change)")
+        continue
+      case .readyNoPress, .noPress: keys[7].actions = []
+      case .noReceipt: f.pressResult = .cannotComplete
+      case .replacedOwner: f.instance += 1
+      case .spoof: f.frontLocation = URL(fileURLWithPath: "/tmp/Calculator.app")
+      case .secure: f.secure = true
+      case .revoked: f.trusted = false
+      case .hidden: keys[7]["AXHidden"] = kCFBooleanTrue
+      case .invisible: keys[7]["AXVisible"] = kCFBooleanFalse
+      case .disabled: keys[7]["AXEnabled"] = kCFBooleanFalse
+      case .covered: f.hit = keys[1]
+      case .moved: keys[7]["AXPosition"] = NSValue(point: CGPoint(x: 100, y: 100))
+      case .otherPad:
+        let other = AXUIElement("Replacement", role: "AXGroup")
+        other["AXChildren"] = pad["AXChildren"]
+      case .corruptPad: keys[2]["AXTitle"] = "Other" as NSString
+      case .duplicateParent: first.calculatorRead?.groups[f.b] = [keys[7]]
+      }
+      try blocked("unsafe first key \(change)", change == .noReceipt ? ["AXPress:7"] : []) {
+        try Desktop.execute(action, first, point: .zero)
+      }
+    }
+    // The focus request was already sent and verified. This stage only
+    // reads; never retry a switch, key or a timed-out dispatch.
+    enum Loss: CaseIterable {
+      case clean, focus, batch, role, title, lostMain, noFocus, noValue, deniedFocus, malformed
+      case otherFocus, noActivation, noTitle, noFrame, invalid, denied, generic, roleAndTitle
+      case titleConflict, changedName, wrongRole, subrole, rootChange, geometry, noList, newWindow
+      case replaced, otherPID, terminated, lostFront, revoked, secure, sheet, minimized, wrongField
+      case persistent, late, newOwnerAfter, otherWindowAfter, deniedAfter, boardChanged, noFullPad
+    }
+    for loss in Loss.allCases {
+      let (f, pad, keys, _, _) = sample()
+      let previous = AXUIElement("", role: "AXScrollArea")
+      previous["AXIdentifier"] = "StandardResultView" as NSString
+      pad["AXChildren"] = ([previous] + (pad["AXChildren"] as! [AXUIElement])) as NSArray
+      f.root["AXWindows"] = [f.b] as NSArray
+      var context = f.scene
+      context.bundle = bundle
+      context.rect = Desktop.frameOf(f.b)!
+      if loss == .noTitle { context.requiredTitle = nil }
+      if loss == .noFrame { context.rect = .zero }
+      var focusReads = 0
+      f.inspectFocus = {
+        focusReads += 1
+        switch loss {
+        case .focus where focusReads == 1: return (.cannotComplete, nil)
+        case .lostMain:
+          f.root["AXMainWindow"] = f.a
+          return (.cannotComplete, nil)
+        case .noFocus:
+          f.root["AXMainWindow"] = f.b
+          f.root["AXFocusedWindow"] = nil
+          return (.cannotComplete, nil)
+        case .noValue: return (.noValue, nil)
+        case .deniedFocus: return (.apiDisabled, nil)
+        case .malformed: return (.cannotComplete, f.b)
+        case .otherFocus: return (.success, f.a)
+        default: return (.success, f.b)
+        }
+      }
+      f.inspectRoot = { index, raw in
+        var values = raw
+        if index == 1 {
+          switch loss {
+          case .clean, .focus: return (.success, values)
+          case .role: values[0] = f.errorField
+          case .title, .rootChange: values[2] = f.errorField
+          case .roleAndTitle:
+            values[0] = f.errorField
+            values[2] = f.errorField
+          case .titleConflict:
+            values[0] = f.errorField
+            values[2] = "Other" as NSString
+          case .wrongRole: values[0] = "AXDialog" as NSString
+          case .subrole: values[1] = "AXDialog" as NSString
+          case .invalid: return (.invalidUIElement, nil)
+          case .denied: return (.apiDisabled, nil)
+          case .generic: return (.failure, nil)
+          default:
+            switch loss {
+            case .changedName: f.b["AXTitle"] = "Other" as NSString
+            case .geometry: f.b["AXPosition"] = NSValue(point: CGPoint(x: 20, y: 40))
+            case .noList: f.root["AXWindows"] = nil
+            case .newWindow: f.root["AXWindows"] = [f.a, f.b] as NSArray
+            case .replaced: f.instance += 1
+            case .otherPID: f.b.pid = 42
+            case .terminated: f.ended = true
+            case .lostFront: f.front = false
+            case .revoked: f.trusted = false
+            case .secure: f.secure = true
+            case .sheet: f.b["AXSheets"] = [f.sheet] as NSArray
+            case .minimized: f.b["AXMinimized"] = kCFBooleanTrue
+            case .wrongField: f.root["AXFocusedUIElement"] = f.fieldA
+            default: break
+            }
+            return (.cannotComplete, nil)
+          }
+        } else if index == 2 {
+          switch loss {
+          case .persistent: return (.cannotComplete, nil)
+          case .late: Thread.sleep(forTimeInterval: 0.075)
+          case .newOwnerAfter: f.instance += 1
+          case .otherWindowAfter: f.root["AXFocusedWindow"] = f.a
+          case .deniedAfter: f.trusted = false
+          case .rootChange: values[8] = [pad] as NSArray
+          case .boardChanged: f.b["AXChildren"] = [f.button] as NSArray
+          case .noFullPad: keys[3]["AXTitle"] = "X" as NSString
+          default: break
+          }
+        }
+        return (.success, values)
+      }
+      let scene = Desktop.scan(
+        context, activatedCalculator: loss == .noActivation ? nil : NSRunningApplication())
+      f.inspectRoot = nil
+      f.inspectFocus = nil
+      check(f.events.isEmpty && f.controlScans <= 2 && focusReads <= 2, "read-only \(loss)")
+      switch loss {
+      case .clean, .focus, .batch, .role, .title:
+        check(f.controlScans == ([.clean, .focus].contains(loss) ? 1 : 2), "root reads \(loss)")
+        check(focusReads == (loss == .clean ? 1 : 2), "focus reads \(loss)")
+        check(scene.window == f.b && scene.scannedTitle == "B", "original identity \(loss)")
+        if loss != .clean {
+          check(scene.calculatorRead == nil && scene.calculatorLock != nil, "no chain \(loss)")
+        }
+        guard let plan = try ExplicitSequence.parse(phrase, bundle: bundle, in: scene.targets),
+          plan.boundKeypad
+        else { fatalError("no explicit keypad after \(loss)") }
+        try plan.preflight(in: scene.targets, checked: scene.checkedStates)
+        for (index, key) in [7, 10, 5, 11].enumerated() {
+          let current = index == 0 ? scene : Desktop.scan(scene)
+          try plan.validateTransition(
+            at: index, initial: scene.targets, initialChecked: scene.checkedStates,
+            current: current.targets, checked: current.checkedStates
+          ) { scene.refs[$0] == current.refs[$1] }
+          guard let action = try plan.action(at: index, in: current.targets, checked: [:])
+          else { fatalError("missing action") }
+          try TargetCheck.verify(
+            Step(action), text: plan.steps[index].command, targets: current.targets)
+          f.hit = keys[key]
+          let sent = try Desktop.execute(action, current, point: .zero)
+          check(sent.route == "AXPress", "semantic only \(loss)")
+        }
+        check(
+          f.events == ["AXPress:7", "AXPress:Add", "AXPress:5", "AXPress:Equals"],
+          "one press each \(loss)")
+      default:
+        check(scene.window == nil && scene.targets.isEmpty, "no untrusted recovery \(loss)")
+      }
+    }
+    // Reproduce a post-activation first key that is already bound. Failure
+    // happens during selection, before AXPress, not in sequence parsing.
+    enum Change: CaseIterable {
+      case normal, helpResolved, subroleResolved, noActivation, noBinding, persistent, changedGaps
+      case critical, conflict, spoof, tooLate, disappear, otherOwner, revoked, secure, modal, title
+      case thirdGap, thirdHelp, thirdAlias, moved, replaced, board, covered, noPress, noReceipt
+      case hiddenLink, subtree, thirdHiddenLink, lateThird
+    }
+    for change in Change.allCases {
+      let (f, pad, keys, side, mode) = sample()
+      let previous = AXUIElement("", role: "AXScrollArea")
+      previous["AXIdentifier"] = "StandardResultView" as NSString
+      let children = [previous] + (pad["AXChildren"] as! [AXUIElement])
+      pad["AXChildren"] = children as NSArray
+      f.hit = keys[7]
+      let toolbar = (f.b["AXChildren"] as! [AXUIElement])[1]
+      let extra = AXUIElement("Auxiliary", role: "AXButton")
+      toolbar["AXChildren"] = [side, mode, extra] as NSArray
+      switch change {
+      case .normal, .changedGaps: break
+      case .subroleResolved, .disappear: extra["AXSubrole"] = f.errorField
+      case .critical: keys[3]["AXEnabled"] = f.errorField
+      default: keys[3]["AXHelp"] = f.errorField
+      }
+      if change == .conflict { side["AXTitle"] = "数字七" as NSString }
+      if change == .hiddenLink {
+        side["AXRole"] = "AXLink" as NSString
+        side["AXTitle"] = "7" as NSString
+      }
+      if change == .subtree { side["AXChildren"] = [f.button] as NSArray }
+      var context = f.scene
+      context.bundle = bundle
+      var first = Desktop.scan(
+        context, activatedCalculator: change == .noActivation ? nil : NSRunningApplication())
+      guard let plan = try ExplicitSequence.parse(phrase, bundle: bundle, in: first.targets),
+        plan.boundKeypad, let action = try plan.action(at: 0, in: first.targets, checked: [:]),
+        case .click(let id) = action
+      else { fatalError("expected a fully bound first key") }
+      try plan.preflight(in: first.targets, checked: [:])
+      try TargetCheck.verify(Step(action), text: plan.steps[0].command, targets: first.targets)
+      let followUp = change == .noBinding ? first : try first.bindFirstKey(id)
+      if change != .persistent { keys[3]["AXHelp"] = nil }
+      keys[3]["AXEnabled"] = kCFBooleanTrue
+      extra["AXSubrole"] = nil
+      side["AXTitle"] = "Show Sidebar" as NSString
+      side["AXRole"] = "AXButton" as NSString
+      side["AXChildren"] = nil
+      if change == .changedGaps {
+        mode["AXSubrole"] = nil
+        extra["AXSubrole"] = f.errorField
+      }
+      if change == .spoof { f.frontLocation = URL(fileURLWithPath: "/tmp/Calculator.app") }
+      if change == .tooLate { first.captured -= 250 }
+      if change == .noReceipt { f.pressResult = .cannotComplete }
+      f.inspectScan = { n in
+        guard n == 3 else { return }
+        switch change {
+        case .disappear: toolbar["AXChildren"] = [side, mode] as NSArray
+        case .otherOwner: f.instance += 1
+        case .revoked: f.trusted = false
+        case .secure: f.secure = true
+        case .modal: f.b["AXSheets"] = [f.sheet] as NSArray
+        case .title: f.b["AXTitle"] = "Other" as NSString
+        case .thirdGap: mode["AXSubrole"] = nil
+        case .thirdHelp: keys[3]["AXHelp"] = f.errorField
+        case .thirdAlias: extra["AXTitle"] = "数字七" as NSString
+        case .thirdHiddenLink:
+          side["AXRole"] = "AXLink" as NSString
+          side["AXTitle"] = "数字七" as NSString
+        case .lateThird: Thread.sleep(forTimeInterval: 0.075)
+        case .moved: keys[7]["AXPosition"] = NSValue(point: CGPoint(x: 11, y: 20))
+        case .replaced:
+          var copy = children
+          copy[9] = AXUIElement("7", role: "AXButton")
+          pad["AXChildren"] = copy as NSArray
+        case .board: pad["AXChildren"] = Array(children.reversed()) as NSArray
+        case .covered: f.hit = keys[1]
+        case .noPress: keys[7].actions = []
+        default: break
+        }
+      }
+      defer { f.inspectScan = nil }
+      switch change {
+      case .normal, .helpResolved, .subroleResolved:
+        check(
+          followUp.calculatorLock?.pad == pad && followUp.calculatorRead == nil,
+          "preserve the original keypad after the first action")
+        let result = try Desktop.execute(action, first, point: .zero)
+        check(result.route == "AXPress" && f.events == ["AXPress:7"], "exactly one \(change)")
+        check(f.controlScans == (change == .normal ? 2 : 3), "one bounded read \(change)")
+        check(f.hitPoints.count == 1, "live hit \(change)")
+      default:
+        try blocked("no unsafe press \(change)", change == .noReceipt ? ["AXPress:7"] : []) {
+          try Desktop.execute(action, first, point: .zero)
+        }
+        let skip: [Change] = [
+          .noActivation, .noBinding, .persistent, .changedGaps, .critical, .conflict, .spoof,
+          .tooLate, .hiddenLink, .subtree,
+        ]
+        check(f.controlScans == (skip.contains(change) ? 2 : 3), "no further scans \(change)")
+      }
+    }
+    // A control tree can stop being partial while the sequence is running.
+    // The next key must still be in the same app instance and in the same
+    // keypad. Never switch to a coordinate click because AXPress disappeared.
+    enum NextPress: CaseIterable {
+      case ready, relayout, replacedPad, otherOwner, noPress, hidden, invisible, disabled, corrupt
+      case secure, moved, covered, replacedKey
+    }
+    for change in NextPress.allCases {
+      let (f, pad, keys, side, mode) = sample()
+      var context = f.scene
+      context.bundle = bundle
+      keys[3]["AXHelp"] = f.errorField
+      var first = Desktop.scan(context, activatedCalculator: NSRunningApplication())
+      keys[3]["AXHelp"] = nil
+      guard let plan = try ExplicitSequence.parse(phrase, bundle: bundle, in: first.targets),
+        plan.boundKeypad, let action = try plan.action(at: 0, in: first.targets, checked: [:]),
+        case .click(let id) = action
+      else { fatalError("missing bound sequence") }
+      try plan.preflight(in: first.targets, checked: [:])
+      let followUp = try first.bindFirstKey(id)
+      f.hit = keys[7]
+      _ = try Desktop.execute(action, first, point: .zero)
+      check(f.events == ["AXPress:7"] && followUp.calculatorLock?.pad == pad, "bound first key")
+      side["AXSubrole"] = nil
+      mode["AXSubrole"] = nil
+      f.hit = keys[10]
+      switch change {
+      case .ready, .moved: break
+      case .relayout: keys[10]["AXPosition"] = NSValue(point: CGPoint(x: 100, y: 100))
+      case .replacedPad:
+        let other = AXUIElement("Replacement", role: "AXGroup")
+        other["AXChildren"] = pad["AXChildren"]
+        let toolbar = (f.b["AXChildren"] as! [AXUIElement])[1]
+        f.b["AXChildren"] = [other, toolbar] as NSArray
+      case .otherOwner: f.instance += 1
+      case .noPress: keys[10].actions = []
+      case .hidden: keys[10]["AXHidden"] = kCFBooleanTrue
+      case .invisible: keys[10]["AXVisible"] = kCFBooleanFalse
+      case .disabled: keys[10]["AXEnabled"] = kCFBooleanFalse
+      case .corrupt: keys[2]["AXTitle"] = "Unexpected" as NSString
+      case .secure: f.secure = true
+      case .covered: f.hit = keys[2]
+      case .replacedKey:
+        let copy = AXUIElement("Add", role: "AXButton")
+        copy["AXWindow"] = f.b
+        pad["AXChildren"] =
+          (pad["AXChildren"] as! [AXUIElement]).map { $0 == keys[10] ? copy : $0 } as NSArray
+        f.hit = copy
+      }
+      let current = Desktop.scan(followUp)
+      // A layout change observed in the new scan is legitimate. Movement
+      // *after* that scan invalidates its hit point, even on the same node.
+      if change == .moved { keys[10]["AXPosition"] = NSValue(point: CGPoint(x: 100, y: 100)) }
+      func second() throws -> Delivery {
+        try plan.validateTransition(
+          at: 1, initial: first.targets, initialChecked: [:],
+          current: current.targets, checked: [:]
+        ) { first.refs[$0] == current.refs[$1] }
+        return try select(current, "Add")
+      }
+      if change == .ready || change == .relayout {
+        let receipt = try second()
+        check(
+          receipt.route == "AXPress" && f.events == ["AXPress:7", "AXPress:Add"],
+          "second key on the same keypad")
+        if change == .relayout {
+          check(f.hitPoints.last == CGPoint(x: 150, y: 115), "hit-test the new position")
+        }
+      } else {
+        try blocked("unsafe next press \(change)", ["AXPress:7"]) { try second() }
+      }
+    }
     func activate(
       gap: Int = 7, error: String? = nil, switched: Bool = true,
       before: ((Fixture, AXUIElement, [AXUIElement]) -> Void)? = nil
@@ -1430,6 +2181,9 @@ private final class Checks {
 private enum GuardTests {
   static func main() async throws {
     let cases = Checks()
+    try cases.resolvedWindows()
+    try cases.afterSelection()
+    try await cases.selecting()
     try cases.writing()
     try cases.clicks()
     try cases.windowAuthority()

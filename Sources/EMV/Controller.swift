@@ -883,7 +883,7 @@ struct Measurements {
         if scoped {
           ctx = try await resolveTarget(
             target, title: windowTitle, context: context, drive: drive,
-            prepared: preparedWindow,
+            prepared: preparedWindow, explicitText: forcePlanner ? nil : text,
             needsControls: fast == nil && screenRequest == nil && selection == nil
               && !showingNumbers, id: id,
             fence: fence,
@@ -996,6 +996,7 @@ struct Measurements {
         if local != nil { pending?.discard() }
         var history = [String]()
         var previous: String?
+        var previousSelection: Delivery.SelectionPin?
         for index in 0..<5 {
           try Task.checkCancellation()
           guard command == id else { return }
@@ -1054,11 +1055,14 @@ struct Measurements {
           let label = action.title(scene.targets)
           guard previous != label else { throw Problem("模型重复上一步，已暂停") }
           previous = label
-          try await perform(
+          let outcome = try await perform(
             action, scene: scene, lab: lab, drive: drive, remote: remote, id: id,
             inferred: inferred, fence: fence,
-            ticket: ticket)
-          guard command == id, !Task.isCancelled else { return }
+            ticket: ticket, afterSelection: previousSelection)
+          // A sent accelerator is not a verified selection. Do not mark
+          // it done for the next model request, cache it or proceed to type.
+          guard case .advance(let pin) = outcome, command == id, !Task.isCancelled else { return }
+          previousSelection = pin
           if index == 0, remote, metric.dispatched != nil, spec, lab || shareLabels {
             pending?.completed(request, in: scene, step: step)
           }
@@ -1083,13 +1087,10 @@ struct Measurements {
           if lab {
             scene = labScene()
           } else {
-            let old = scene.targets
-            for delay in [25, 65, 130] {
-              try await Task.sleep(for: .milliseconds(delay))
-              try await validate(scene)
-              scene = await fresh(ctx)
-              if scene.targets != old { break }
-            }
+            scene = try await scene.refreshForPlan(
+              context: ctx, afterSelection: pin,
+              validate: { try await self.validate($0) }, read: { await self.fresh($0) })
+            guard command == id, canDrive else { return }
           }
         }
       } catch {
@@ -1193,6 +1194,7 @@ struct Measurements {
     let changes = StepChanges(pid: initial.pid, window: initial.window)
     defer { changes.stop() }
     var scene = initial
+    var followUp = initial
     var issued = 0
     for (index, item) in steps.steps.enumerated() {
       try Task.checkCancellation()
@@ -1203,6 +1205,9 @@ struct Measurements {
         let action = try steps.action(at: index, in: scene.targets, checked: scene.checkedStates)
       else { continue }
       try TargetCheck.verify(Step(action), text: item.command, targets: scene.targets)
+      if index == 0, steps.boundKeypad, !item.requiresApproval, case .click(let key) = action {
+        followUp = try scene.bindFirstKey(key)
+      }
       message = "第 \(index + 1)/\(steps.steps.count) 步 · " + item.command
       reply("\(scene.app) · " + message, .intent)
       let stamp = changes.revision
@@ -1224,7 +1229,7 @@ struct Measurements {
       let allowEarly = !item.requiresApproval && (item.selection || appears || steps.boundKeypad)
       let updated: Scene? = try await changes.read(since: stamp, allowEarly: allowEarly) { last in
         try await validate(initial)
-        let latest = await fresh(initial)
+        let latest = await fresh(followUp)
         try Task.checkCancellation()
         guard command == id, canDrive else { throw CancellationError() }
         guard let before = initial.window, let after = latest.window, CFEqual(before, after),
@@ -1273,13 +1278,17 @@ struct Measurements {
   private var latencyNote: String {
     timeline.note(acousticToFinal: metric.useAcousticTail ? metric.asr : nil)
   }
-  private func perform(
+  private enum StepOutcome {
+    case stop
+    case advance(Delivery.SelectionPin?)
+  }
+  @discardableResult private func perform(
     _ action: Action, scene: Scene, lab: Bool, drive: Bool, remote: Bool, id: UUID,
     inferred: Bool, forceReview: Bool = false,
     sequenceReview: (ExplicitSequence, Int, Scene)? = nil,
     previousTarget: Target? = nil, fence: CorrectionFence? = nil,
-    ticket: CorrectionFence.Ticket? = nil
-  ) async throws {
+    ticket: CorrectionFence.Ticket? = nil, afterSelection: Delivery.SelectionPin? = nil
+  ) async throws -> StepOutcome {
     try Task.checkCancellation()
     let target = scene.targets.first(where: { $0.id == action.id })
     let unnamed = action.id.flatMap { scene.isUnnamedNumber($0) ? $0 : nil }
@@ -1350,6 +1359,7 @@ struct Measurements {
       guard command == id else { throw CancellationError() }
     }
     var route = remote ? "DeepSeek" : (inferred ? "本机 · 视图定位" : "本机")
+    var selectionDelivery: Delivery?
     if lab {
       try await protectContinuousTurn()
       route += " · 练习"
@@ -1375,7 +1385,7 @@ struct Measurements {
       }
       try Task.checkCancellation()
       try await protectContinuousTurn()
-      guard command == id, canDrive else { return }
+      guard command == id, canDrive else { return .stop }
       if let (steps, index, initial) = sequenceReview, needsClick || fence != nil {
         let reviewed = await fresh(scene)
         try Task.checkCancellation()
@@ -1399,7 +1409,7 @@ struct Measurements {
         let configuration = NSWorkspace.OpenConfiguration()
         let sent = Latency.now()
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-        guard command == id else { return }
+        guard command == id else { return .stop }
         recordFirstDispatch(sent, remote: remote)
         route += " · 启动"
       default:
@@ -1410,7 +1420,9 @@ struct Measurements {
         let delivery: Delivery
         do {
           markTrial(.dispatch)
-          delivery = try await Desktop.dispatch(action, scene, point: position) {
+          delivery = try await Desktop.dispatch(
+            action, scene, point: position, afterSelection: afterSelection
+          ) {
             draw(markPrevious: !shown)
           }
         } catch let reason as Problem {
@@ -1434,11 +1446,12 @@ struct Measurements {
           if clicking && !Task.isCancelled { draw(click: true, markPrevious: false) }
         }
         route += " · " + delivery.route
+        if delivery.selection != nil { selectionDelivery = delivery }
       }
     } else {
       route += " · 预览"
     }
-    guard command == id else { return }
+    guard command == id else { return .stop }
     // A preview or pointer-only command must not count as a desktop action.
     if lab, metric.dispatched == nil {
       switch action {
@@ -1463,9 +1476,24 @@ struct Measurements {
       reply("将要在\(scene.app)\(label)。仅预览，未发送操作。请打开「允许桌面控制」后重试。", .preview)
     } else if case .point = action {
       reply("已在\(scene.app)\(label)。", .action)
+    } else if let selectionReceipt = selectionDelivery?.selection {
+      switch selectionReceipt {
+      case .verified: message = "已核实\(scene.app)当前编辑区的文字已全部选中。"
+      case .alreadySelected: message = "\(scene.app)当前编辑区已经全选，无需重复操作。"
+      case .empty: message = "没有从\(scene.app)读到可选文字，未改动选区。"
+      case .shortcutOnly: message = "已向\(scene.app)发送全选快捷键，请检查选中范围。"
+      }
+      reply(message + latencyNote, .action)
     } else {
       reply("已向\(scene.app)发送操作 · " + label + latencyNote, .action)
     }
+    if case .key(.selectAll) = action {
+      guard selectionDelivery?.selection?.confirmed == true, let pin = selectionDelivery?.pin else {
+        return .stop
+      }
+      return .advance(pin)
+    }
+    return lab || drive ? .advance(nil) : .stop
   }
   func confirm(_ text: String) async -> Bool {
     reply("请核对后确认 · " + text, .confirmation)
@@ -1708,7 +1736,7 @@ extension Control {
   /// original AX window with the foreground window before any subsequent input.
   private func resolveTarget(
     _ name: String?, title: String?, context: Scene?, drive: Bool, prepared: WindowActions.Plan?,
-    needsControls: Bool, id: UUID,
+    explicitText: String?, needsControls: Bool, id: UUID,
     fence: CorrectionFence?,
     ticket: CorrectionFence.Ticket?
   ) async throws -> Scene {
@@ -1788,6 +1816,18 @@ extension Control {
       if let sent = result.sent {
         metric.switched = true
         recordFirstDispatch(sent)
+        // Retain the verified focus plan only for an explicit keypad sequence.
+        // The plan alone never authorizes an input or a main-window fallback.
+        if needsControls, result.focusReads.both > 0, target.bundle == "com.apple.calculator",
+          startingPID.map({ $0 > 0 && $0 != pid }) == true,
+          activation.owner.instance?.isEqual(app) == true, let title = target.requiredTitle,
+          !title.isEmpty, title == activation.controlTitle, let rect = activation.targetRect,
+          let explicitText,
+          ExplicitSequence.missingCalculatorKeys(explicitText, bundle: target.bundle, in: [])
+        {
+          target.window = original
+          target.rect = rect
+        }
       }
     }
     let postActivation =
@@ -1797,9 +1837,7 @@ extension Control {
       target, needsControls: needsControls, activatedCalculator: postActivation ? app : nil)
     markTrial(.scanned)
     try Task.checkCancellation()
-    guard let current = scene.window, CFEqual(original, current), !app.isTerminated,
-      !drive || (canDrive && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
-    else { throw Problem("目标窗口或前台应用已变化，未继续操作。") }
+    try scene.verifyResolvedWindow(original, owner: app, drive: drive, enabled: canDrive)
     if drive { try await validate(scene) }
     markTrial(.validated)
     return scene

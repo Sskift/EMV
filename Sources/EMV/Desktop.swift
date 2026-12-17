@@ -30,10 +30,37 @@ struct Scene {
     let owner: NSRunningApplication
     var groups = [AXUIElement: [AXUIElement]]()
     var gaps = [AXUIElement: (name: String, frame: CGRect)]()
+    var firstKey: AXUIElement?
+    // Unlike missingSubroles this also remembers the failed object IDs
+    // alongside a lower-priority label failure. Never itself a proof.
+    var possibleSubroles: Set<AXUIElement>? = []
+    func uniqueKeypad(for node: AXUIElement) throws -> AXUIElement {
+      let parents = groups.filter { $0.value.contains(node) }
+      guard parents.count == 1, let pad = parents.first?.key else {
+        throw Problem("无法核实原键盘，未发送操作。")
+      }
+      return pad
+    }
   }
   var calculatorRead: CalculatorRead?
-  // Only a recovered sequence inherits this restriction on subsequent scans.
+  // Keep the activated instance and keypad even after the tree becomes complete.
   var calculatorLock: (owner: NSRunningApplication, pad: AXUIElement)?
+  // Recovering the first key inside press() is local to that call. Pin the
+  // original keypad here, before dispatch, so the next scan cannot lose
+  // the binding just because a complete tree became available meanwhile.
+  mutating func bindFirstKey(_ id: Int) throws -> Scene {
+    var remaining = self
+    guard let read = calculatorRead, calculatorLock == nil, read.firstKey == nil,
+      let node = refs[id], bundle == "com.apple.calculator",
+      let item = targets.first(where: { $0.id == id }),
+      LocalizedButton.isKeypadButton(item, bundle: bundle)
+    else { return remaining }
+    let pad = try read.uniqueKeypad(for: node)
+    calculatorRead?.firstKey = node
+    remaining.calculatorRead = nil
+    remaining.calculatorLock = (read.owner, pad)
+    return remaining
+  }
   var numberedSelection: Int? = nil
   // Only a dedicated, local number overlay can mint an unnamed binding.
   // Never reinterpret an arbitrary empty label as a safe button.
@@ -72,6 +99,52 @@ struct Scene {
       pid: app.processIdentifier, app: app.localizedName ?? "App",
       bundle: app.bundleIdentifier ?? "")
   }
+  func verifyResolvedWindow(
+    _ original: AXUIElement, owner: NSRunningApplication, drive: Bool, enabled: Bool
+  ) throws {
+    try Task.checkCancellation()
+    guard owner.processIdentifier == pid, !owner.isTerminated else {
+      throw Problem("目标应用已退出或重新启动，请重新指定应用。")
+    }
+    if drive {
+      guard enabled else { throw Problem("桌面控制已关闭，未继续操作。") }
+      guard AXIsProcessTrusted() else { throw Problem("辅助功能权限不可用，未继续操作。") }
+      guard let front = NSWorkspace.shared.frontmostApplication, !front.isTerminated,
+        front.processIdentifier == pid, owner.isEqual(front)
+      else { throw Problem("前台应用已变化，未继续操作。请重新选定目标应用。") }
+    }
+    guard let window else {
+      let reason = scanIssue?.rawValue ?? "未能核实目标窗口"
+      throw Problem("\(reason)，未向控件发送输入。请保持目标窗口可见，再试一次。")
+    }
+    guard CFEqual(original, window) else {
+      throw Problem("目标窗口已切换，未继续操作。请指定要操作的窗口标题。")
+    }
+  }
+  // Selecting text need not change the control tree. Use one anchored scan
+  // after positive range readback. Other actions may actually redraw the
+  // controls, so keep the bounded polling path until they change.
+  @MainActor func refreshForPlan(
+    context: Scene, afterSelection pin: Delivery.SelectionPin?,
+    validate: (Scene) async throws -> Void, read: (Scene) async -> Scene
+  ) async throws -> Scene {
+    try Task.checkCancellation()
+    if let pin {
+      let next = await read(self)
+      try Task.checkCancellation()
+      try pin.checkRefresh(from: self, to: next)
+      return next
+    }
+    var current = self
+    for delay in [25, 65, 130] {
+      try await Task.sleep(for: .milliseconds(delay))
+      try await validate(current)
+      current = await read(context)
+      try Task.checkCancellation()
+      if current.targets != targets { break }
+    }
+    return current
+  }
   /// Drop control labels and handles but keep every constraint on the
   /// window. In particular a sheet may have been present before OCR began.
   func windowOnly(frame: CGRect? = nil) -> Scene {
@@ -104,11 +177,41 @@ struct Scene {
 }
 
 struct Delivery: Sendable {
+  // Immutable process-local references, never model input. Keep for at most
+  // the next step of this command, including any intervening approval.
+  struct SelectionPin: @unchecked Sendable {
+    fileprivate let owner: NSRunningApplication
+    fileprivate let window: AXUIElement
+    fileprivate let editor: AXUIElement
+    fileprivate let role: String
+    fileprivate let subrole: String?
+    fileprivate let count: Int
+    func checkRefresh(from previous: Scene, to current: Scene) throws {
+      guard let front = NSWorkspace.shared.frontmostApplication, owner.isEqual(front),
+        AXIsProcessTrusted(), !IsSecureEventInputEnabled(), !owner.isTerminated,
+        previous.pid == owner.processIdentifier,
+        current.pid == previous.pid, current.bundle == previous.bundle,
+        previous.window == window, current.window == window,
+        previous.scannedTitle == current.scannedTitle, !current.blockingSheet
+      else { throw Problem("全选后目标窗口已变化，未继续操作。") }
+    }
+  }
+  enum SelectionResult: Sendable {
+    case verified, alreadySelected, empty, shortcutOnly
+    var confirmed: Bool { self == .verified || self == .alreadySelected }
+  }
   let route: String
   let sent: Double?
-  init(_ route: String, at sent: Double? = nil) {
+  let selection: SelectionResult?
+  let pin: SelectionPin?
+  init(
+    _ route: String, at sent: Double? = nil, selection: SelectionResult? = nil,
+    pin: SelectionPin? = nil
+  ) {
     self.route = route
     self.sent = sent
+    self.selection = selection
+    self.pin = pin
   }
 }
 
@@ -118,11 +221,12 @@ enum Desktop {
   /// Consent and all main-actor guards must finish before starting this task.
   @MainActor static func dispatch(
     _ action: Action, _ scene: Scene, point: CGPoint,
+    afterSelection: Delivery.SelectionPin? = nil,
     draw: () -> Void
   ) async throws -> Delivery {
     try Task.checkCancellation()
     let task = Task.detached(priority: .userInitiated) {
-      try Desktop.execute(action, scene, point: point)
+      try Desktop.execute(action, scene, point: point, afterSelection: afterSelection)
     }
     return try await withTaskCancellationHandler {
       draw()
@@ -143,9 +247,13 @@ enum Desktop {
     var v: CFTypeRef?
     return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
   }
-  private static func attributes(_ node: AXUIElement, _ keys: [String]) -> [AnyObject]? {
+  private static func attributes(
+    _ node: AXUIElement, _ keys: [String], rootGap: (([AXUIElement]?) -> Void)? = nil
+  ) -> [AnyObject]? {
     var raw: CFArray?
-    guard AXUIElementCopyMultipleAttributeValues(node, keys as CFArray, [], &raw) == .success,
+    let status = AXUIElementCopyMultipleAttributeValues(node, keys as CFArray, [], &raw)
+    if status == .cannotComplete && raw == nil { rootGap?(nil) }
+    guard status == .success,
       let values = raw as? [AnyObject], values.count == keys.count
     else { return nil }
     return values
@@ -212,6 +320,7 @@ enum Desktop {
     guard !failed(parent), !failed(top) else { return false }
     let window = element(parent)
     let level = element(top)
+    guard window != nil || absent(parent), level != nil || absent(top) else { return false }
     guard let owner = level ?? window, CFEqual(owner, expected) else { return false }
     return window.map { CFEqual($0, expected) } ?? true
   }
@@ -243,10 +352,34 @@ enum Desktop {
       !failed(a[0]), !failed(a[2]), let current = element(a[0]) ?? element(a[1]),
       CFEqual(current, expected)
     else { throw Problem("无法确认当前焦点窗口，操作取消。") }
+    try checkWindowState(current, scene: scene, control: control)
+    guard let active = element(a[2]) else {
+      guard element(a[0]) != nil else { throw Problem("请先聚焦目标窗口，再试一次。") }
+      return
+    }
+    if CFEqual(active, expected) { return }
+    AXUIElementSetMessagingTimeout(active, 0.075)
+    let fields = ["AXRole", "AXSubrole", "AXModal", "AXWindow", "AXTopLevelUIElement"]
+    guard let f = attributes(active, fields), !f.prefix(3).contains(where: failed),
+      let role = f[0] as? String, role != "AXWindow", !blocking(role, f[1] as? String),
+      f[2] as? Bool != true, belongs(f[3], f[4], to: expected)
+    else { throw Problem("焦点已变化或出现了对话框，请先聚焦目标窗口。") }
+  }
+
+  private static func checkWindowState(
+    _ current: AXUIElement, scene: Scene, control: AXUIElement?, editing: Bool = false
+  ) throws {
     AXUIElementSetMessagingTimeout(current, 0.075)
     var keys = ["AXRole", "AXSubrole", "AXModal", "AXMinimized", "AXSheets", "AXTitle"]
     if scene.directChildren != nil { keys.append("AXChildren") }
+    let extra = keys.count
+    if editing { keys += ["AXProtectedContent", "AXHidden", "AXVisible"] }
     guard let w = attributes(current, keys), !w.prefix(6).contains(where: failed),
+      !editing
+        || (flag(w[extra], false) && flag(w[extra + 1], false) && flag(w[extra + 2], true)
+          && (absent(w[1]) || w[1] is String) && flag(w[2], false) && flag(w[3], false)
+          && (absent(w[4]) || w[4] is NSArray)
+          && (scene.directChildren == nil || absent(w[6]) || w[6] is [AXUIElement])),
       w[0] as? String == "AXWindow", !blocking("AXWindow", w[1] as? String),
       w[2] as? Bool != true, w[3] as? Bool != true, (w[4] as? NSArray)?.count ?? 0 == 0
     else { throw Problem("目标窗口已最小化、出现了对话框或无法核实，请检查后重试。") }
@@ -282,17 +415,6 @@ enum Desktop {
         else { throw Problem("窗口内容已变化或出现了对话框，请检查后重试。") }
       }
     }
-    guard let active = element(a[2]) else {
-      guard element(a[0]) != nil else { throw Problem("请先聚焦目标窗口，再试一次。") }
-      return
-    }
-    if CFEqual(active, expected) { return }
-    AXUIElementSetMessagingTimeout(active, 0.075)
-    let fields = ["AXRole", "AXSubrole", "AXModal", "AXWindow", "AXTopLevelUIElement"]
-    guard let f = attributes(active, fields), !f.prefix(3).contains(where: failed),
-      let role = f[0] as? String, role != "AXWindow", !blocking(role, f[1] as? String),
-      f[2] as? Bool != true, belongs(f[3], f[4], to: expected)
-    else { throw Problem("焦点已变化或出现了对话框，请先聚焦目标窗口。") }
   }
   static func title(of window: AXUIElement) -> String? {
     read(window, "AXTitle") as? String
@@ -327,7 +449,97 @@ enum Desktop {
   static func scan(
     _ context: Scene, budget: Double = 145, activatedCalculator: NSRunningApplication? = nil
   ) -> Scene {
-    collect(context, budget: budget, matching: nil, activatedCalculator: activatedCalculator)
+    guard budget > 0, let owner = activatedCalculator, context.bundle == "com.apple.calculator",
+      let expected = context.window, !context.rect.isEmpty, context.requiredTitle?.isEmpty == false,
+      context.scannedTitle == nil, context.calculatorLock == nil
+    else {
+      return collect(
+        context, budget: budget, matching: nil, activatedCalculator: activatedCalculator)
+    }
+    var empty = context.windowOnly()
+    empty.window = nil
+    let start = Latency.now()
+    guard ownsCalculator(owner, context) else { return empty }
+    var timeout = false
+    var roots: [AXUIElement]?
+    let first = collect(
+      context, budget: budget, matching: nil, activatedCalculator: owner,
+      rootGap: {
+        timeout = true
+        roots = $0
+      })
+    guard timeout else {
+      guard first.window == expected, first.scannedTitle == context.requiredTitle,
+        first.rect == context.rect, ownsCalculator(owner, first)
+      else { return empty }
+      return first
+    }
+    // Only an explicitly timed-out root read can reach here. Require a
+    // unique original window and exact focus before and after one re-read.
+    // Do not repeat activation or chain another activation recovery.
+    let deadline = min(start + budget, Latency.now() + 65)
+    func anchored(_ scene: Scene) -> Bool {
+      var pid: pid_t = 0
+      guard Latency.now() < deadline, ownsCalculator(owner, scene),
+        AXUIElementGetPid(expected, &pid) == .success, pid == scene.pid
+      else { return false }
+      let app = AXUIElementCreateApplication(pid)
+      AXUIElementSetMessagingTimeout(app, 0.03)
+      guard let state = attributes(app, ["AXWindows", "AXFocusedWindow", "AXMainWindow"]),
+        !state.contains(where: failed), state[0] as? [AXUIElement] == [expected],
+        element(state[1]) == expected, absent(state[2]) || element(state[2]) == expected,
+        (try? scene.checked(forControl: expected)) != nil,
+        frameOf(expected) == context.rect, ownsCalculator(owner, scene)
+      else { return false }
+      return Latency.now() < deadline
+    }
+    guard anchored(context) else { return empty }
+    let remaining = deadline - Latency.now()
+    guard remaining > 0 else { return empty }
+    var second = collect(context, budget: remaining, matching: nil, rootGap: { _ in })
+    guard second.window == expected, second.scannedTitle == context.requiredTitle,
+      second.rect == context.rect, !second.blockingSheet, !second.targets.isEmpty,
+      second.scanComplete || !second.missingSubroles.isEmpty,
+      let live = second.directChildren, !live.isEmpty, Set(live).count == live.count,
+      roots.map({ $0 == live }) ?? true, noSheet(live), Latency.now() < deadline
+    else { return empty }
+    // Do not permit physical click fallback after this recovery, even on
+    // a complete tree. Subsequent steps retain the same process and keypad.
+    var keys = [(AXUIElement, Target)]()
+    for item in second.targets where LocalizedButton.isKeypadButton(item, bundle: second.bundle) {
+      guard let node = second.refs[item.id] else { return empty }
+      keys.append((node, item))
+    }
+    guard let key = keys.first?.0, let pad = element(key, "AXParent"),
+      verifiedCalculatorKeys(keys, scene: second, deadline: deadline),
+      anchored(second)
+    else { return empty }
+    second.calculatorLock = (owner, pad)
+    return second
+  }
+
+  // A confirmed switch must be followed by actual focused-window evidence.
+  // AXMainWindow can contradict the plan but never establish focus by itself.
+  private static func focusedRoot(
+    _ scene: Scene, rootGap: (([AXUIElement]?) -> Void)?
+  ) -> AXUIElement? {
+    guard let rootGap else { return window(of: scene.pid) }
+    let app = AXUIElementCreateApplication(scene.pid)
+    AXUIElementSetMessagingTimeout(app, 0.045)
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(app, "AXFocusedWindow" as CFString, &value)
+    if status == .success { return element(value) }
+    guard status == .cannotComplete, value == nil else { return nil }
+    let main = AXUIElementCopyAttributeValue(app, "AXMainWindow" as CFString, &value)
+    if main == .success {
+      guard let known = element(value), known == scene.window else { return nil }
+    } else {
+      guard value == nil,
+        main == .noValue || main == .attributeUnsupported || main == .cannotComplete
+      else { return nil }
+    }
+    rootGap(nil)
+    return nil
   }
 
   /// Use only on an explicit "show numbers" request. Keep the original
@@ -484,6 +696,7 @@ enum Desktop {
   private static func collect(
     _ context: Scene, budget: Double, matching tokens: Set<String>?,
     activatedCalculator: NSRunningApplication? = nil,
+    rootGap: (([AXUIElement]?) -> Void)? = nil,
     numbered: Bool = false,
     missing: ((Scene.UnnamedButton) -> Void)? = nil,
     failure: ((String) -> Void)? = nil
@@ -507,7 +720,7 @@ enum Desktop {
     scene.window = nil
     scene.rect = .zero
     let start = Latency.now()
-    guard !Task.isCancelled, AXIsProcessTrusted(), let w = window(of: scene.pid),
+    guard !Task.isCancelled, AXIsProcessTrusted(), let w = focusedRoot(context, rootGap: rootGap),
       context.window.map({ CFEqual($0, w) }) ?? true
     else { return scene }
     if budget <= 0 {
@@ -551,7 +764,27 @@ enum Desktop {
       i += 1
       guard seen.insert(node).inserted else { continue }
       AXUIElementSetMessagingTimeout(node, 0.045)
-      guard var a = attributes(node, fields), let role = a[0] as? String else {
+      guard var a = attributes(node, fields, rootGap: i == 1 ? rootGap : nil) else {
+        failure?("missing_role_or_batch")
+        scene.scanIssue = .structure
+        if i == 1 { scene.window = nil }
+        continue
+      }
+      if i == 1, let rootGap,
+        attributeError(a[0]) == .cannotComplete || attributeError(a[2]) == .cannotComplete,
+        a.filter(failed).count == 1,
+        failed(a[0]) || a[0] as? String == "AXWindow",
+        failed(a[2]) || a[2] as? String == context.requiredTitle,
+        absent(a[1]) || a[1] as? String == "AXStandardWindow",
+        [10, 11].allSatisfy({ absent(a[$0]) || a[$0] as? Bool == false }),
+        frame(a[5], a[6]) == context.rect, let children = a[8] as? [AXUIElement],
+        !children.isEmpty, Set(children).count == children.count, noSheet(children)
+      {
+        scene.window = nil
+        rootGap(children)
+        return scene
+      }
+      guard let role = a[0] as? String else {
         failure?("missing_role_or_batch")
         scene.scanIssue = .structure
         if i == 1 { scene.window = nil }
@@ -560,6 +793,14 @@ enum Desktop {
       if attributeError(a[1]) == .failure, retries < 3, Latency.now() - start < budget {
         retries += 1
         if let subrole = exactSubrole(node) { a[1] = subrole }
+      }
+      if i == 1, rootGap != nil {
+        guard role == "AXWindow", absent(a[1]) || a[1] as? String == "AXStandardWindow",
+          [10, 11].allSatisfy({ absent(a[$0]) || a[$0] as? Bool == false })
+        else {
+          scene.window = nil
+          return scene
+        }
       }
       if i == 1 {
         guard !failed(a[2]) else {
@@ -588,6 +829,27 @@ enum Desktop {
       }
       let hasErrors = a.contains(where: failed)
       if scene.calculatorRead != nil {
+        if hasErrors {
+          // A missing help, description or placeholder can qualify only
+          // below a known, nonempty title. No unknown safety attributes.
+          let titled = (a[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+          if a.indices.contains(where: {
+            failed(a[$0]) && $0 != 1 && !(titled?.isEmpty == false && [3, 4, 9].contains($0))
+          }) {
+            scene.calculatorRead?.possibleSubroles = nil
+          } else if failed(a[1]) {
+            // A skipped subtree might contain another key. Even an
+            // otherwise inert leaf must not expose a conflicting alias.
+            let name = controlName(a, order: [2, 3, 9, 4], checkErrors: true) ?? ""
+            if absent(a[8]) || (a[8] as? [AXUIElement])?.isEmpty == true,
+              !name.isEmpty, LocalizedButton.keypadAliases(for: name, bundle: scene.bundle) == nil
+            {
+              scene.calculatorRead?.possibleSubroles?.insert(node)
+            } else {
+              scene.calculatorRead?.possibleSubroles = nil
+            }
+          }
+        }
         if hasErrors && !a.allSatisfy(fieldLocal) {
           // Permission changes and invalid object errors are not timing gaps.
           scene.calculatorRead = nil
@@ -936,9 +1198,69 @@ enum Desktop {
   }
 
   private enum Selection { case original, keypad }
-  private static func verifySelection(_ node: AXUIElement, target: Target, scene: Scene) throws
-    -> Selection
-  {
+
+  // During activation an extra field can fail on the discovery pass.
+  // Require two consecutive reads with the *same* remaining external gaps,
+  // and no new ones. The full read must preserve every known target.
+  // Never call press(), dispatch() or an AX action from this recovery.
+  private static func settledKeypad(
+    _ node: AXUIElement, first: Scene, second: Scene
+  ) -> (owner: NSRunningApplication, pad: AXUIElement)? {
+    guard let evidence = first.calculatorRead, evidence.firstKey == node,
+      first.scanIssue == .attributes, second.scanIssue == .attributes,
+      let original = evidence.possibleSubroles, original.count <= 4,
+      !second.missingSubroles.isEmpty, second.missingSubroles.isSubset(of: original),
+      evidence.gaps.keys.allSatisfy({ first.refs.values.contains($0) }),
+      let window = first.window, let roots = first.directChildren, !roots.isEmpty,
+      first.scannedTitle?.isEmpty == false, !first.blockingSheet,
+      let pad = element(node, "AXParent"), let keys = evidence.groups[pad],
+      keys.contains(node), original.isDisjoint(with: keys)
+    else { return nil }
+    let deadline = min(first.captured + 145, first.captured - first.cost + 240)
+    func stable(_ read: Scene) -> Bool {
+      guard let w = read.window, CFEqual(window, w), read.scannedTitle == first.scannedTitle,
+        read.directChildren == roots, read.rect == first.rect, !read.blockingSheet,
+        read.calculatorRead?.groups[pad] == keys, read.calculatorRead?.gaps.isEmpty == true,
+        read.calculatorRead?.possibleSubroles == read.missingSubroles,
+        read.missingSubroles == second.missingSubroles, ownsCalculator(evidence.owner, read),
+        (try? read.checked(forControl: node)) != nil
+      else { return false }
+      let now = Latency.now()
+      return first.captured <= now && now < deadline
+    }
+    guard stable(second) else { return nil }
+    let finish = min(deadline, Latency.now() + 65)
+    let remaining = finish - Latency.now()
+    guard remaining > 0 else { return nil }
+    let proof = collect(
+      first, budget: remaining, matching: nil, activatedCalculator: evidence.owner)
+    guard stable(proof), proof.scanIssue == .attributes else { return nil }
+    for item in first.targets {
+      guard let ref = first.refs[item.id],
+        let next = proof.targets.first(where: { proof.refs[$0.id] == ref }),
+        next.name == item.name, next.role == item.role, next.frame == item.frame,
+        first.checkedStates[item.id] == proof.checkedStates[next.id]
+      else { return nil }
+    }
+    // A previously unread external object may now be visible. It must
+    // not be a keypad alias in any role, or an unrelated new object.
+    var resolved = original.subtracting(second.missingSubroles)
+    for item in proof.targets {
+      guard let ref = proof.refs[item.id] else { return nil }
+      if first.refs.values.contains(ref) { continue }
+      guard resolved.remove(ref) != nil,
+        LocalizedButton.keypadAliases(for: item.name, bundle: first.bundle) == nil
+      else { return nil }
+    }
+    guard resolved.isEmpty, element(node, "AXParent") == pad, ownsCalculator(evidence.owner, first),
+      Latency.now() < finish
+    else { return nil }
+    return (evidence.owner, pad)
+  }
+
+  private static func verifySelection(
+    _ node: AXUIElement, target: Target, scene: inout Scene
+  ) throws -> Selection {
     if let number = scene.numberedSelection {
       guard number == target.id, let original = scene.refs[number], CFEqual(original, node) else {
         throw Problem("编号与目标不一致，请重新显示编号。")
@@ -948,7 +1270,8 @@ enum Desktop {
     guard !scene.scanComplete else { return .original }
     try scene.checked()
     let tokens = LocalizedButton.verificationTokens(for: target, bundle: scene.bundle)
-    let fresh = collect(scene, budget: 240, matching: tokens)
+    let owner = scene.calculatorRead?.firstKey == node ? scene.calculatorRead?.owner : nil
+    let fresh = collect(scene, budget: 240, matching: tokens, activatedCalculator: owner)
     try Task.checkCancellation()
     guard !fresh.blockingSheet else { throw Problem("出现了对话框，请先处理后再试。") }
     guard fresh.targets.count <= 1 else { throw Problem("存在同名控件或多个对应按钮，请显示编号后指定目标。") }
@@ -965,6 +1288,12 @@ enum Desktop {
         if !fresh.missingSubroles.isEmpty, fresh.missingSubroles == scene.missingSubroles,
           LocalizedButton.isKeypadButton(target, bundle: scene.bundle)
         {
+          return .keypad
+        }
+        if owner != nil, LocalizedButton.isKeypadButton(target, bundle: scene.bundle),
+          let lock = settledKeypad(node, first: scene, second: fresh)
+        {
+          scene.calculatorLock = lock
           return .keypad
         }
         candidate = .unverifiedControl
@@ -1131,6 +1460,7 @@ enum Desktop {
       "AXPlaceholderValue", "AXHelp", "AXWindow", "AXProtectedContent", "AXTopLevelUIElement",
     ]
     if recheckHit { check.append("AXModal") }
+    if keypad { check += ["AXHidden", "AXVisible"] }
     guard let a = attributes(node, check), let role = a[2] as? String
     else { throw Problem("无法核对控件状态，操作取消") }
     let hasErrors = a.contains(where: failed)
@@ -1156,6 +1486,11 @@ enum Desktop {
       guard a[12] as? Bool != true, !blocking(role, a[3] as? String),
         abs(f.width - target.frame.width) < 3, abs(f.height - target.frame.height) < 3
       else { throw Problem("编号控件已变化，请重新显示编号。") }
+    }
+    if keypad {
+      guard a[4] as? Bool == true, flag(a[10], false), flag(a[12], false),
+        flag(a[13], false), flag(a[14], true)
+      else { throw Problem("计算器按键不可见或已停用。") }
     }
     if let binding = scene.unnamedButtons[target.id] {
       guard !physical, !keypad, !hasErrors,
@@ -1187,11 +1522,17 @@ enum Desktop {
 
   static func press(_ node: AXUIElement, target: Target, scene: Scene) throws -> Delivery {
     try Task.checkCancellation()
+    var scene = scene
     if target.name.isEmpty || scene.isUnnamedNumber(target.id) {
       guard scene.numberedSelection == target.id, scene.validUnnamedNumber(target)
       else { throw Problem("请先显示编号，并核对无名按钮。") }
     }
-    let selection = try verifySelection(node, target: target, scene: scene)
+    let selection = try verifySelection(node, target: target, scene: &scene)
+    // The first in-flight verification can recover a completely readable tree.
+    // The originally bound keypad must still be kept for that press, not only the next.
+    if let evidence = scene.calculatorRead, evidence.firstKey == node, scene.calculatorLock == nil {
+      scene.calculatorLock = (evidence.owner, try evidence.uniqueKeypad(for: node))
+    }
     let keypad = selection == .keypad || scene.calculatorLock != nil
     AXUIElementSetMessagingTimeout(node, 0.10)
     if editable.contains(target.role) {
@@ -1234,29 +1575,238 @@ enum Desktop {
     }
     return Delivery("CGEvent", at: first)
   }
-  // AXWindow may refer to a sheet's parent. Also check AXTopLevelUIElement
-  // to prevent writing into a sheet that appeared over the selected document.
-  private static func verifyInput(_ focused: AXUIElement, root: AXUIElement, scene: Scene) throws {
-    try Task.checkCancellation()
-    let names = [
-      "AXRole", "AXSubrole", "AXEnabled", "AXProtectedContent", "AXWindow", "AXTopLevelUIElement",
-    ]
-    guard let a = attributes(focused, names), !a.contains(where: failed),
-      let role = a[0] as? String, editable.contains(role),
-      a[1] as? String != "AXSecureTextField", a[2] as? Bool != false, a[3] as? Bool != true
-    else { throw Problem("请先聚焦可编辑的普通输入框，安全输入框禁止写入") }
-    guard let expected = scene.window, belongs(a[4], a[5], to: expected)
-    else { throw Problem("输入框不属于目标窗口或出现了对话框，已停止输入。") }
-    try scene.checked()
-    guard let now = element(root, "AXFocusedUIElement"), CFEqual(now, focused),
-      !IsSecureEventInputEnabled(),
-      NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid
-    else { throw Problem("输入焦点或安全输入状态已变化，已停止输入。") }
-    try Task.checkCancellation()
+  // Select All has no standard accelerator in some native applications.
+  // Keep the text out of this path. Only the string length and range are needed.
+  private struct TextRange: Equatable {
+    let count: Int?
+    let selected: NSRange?
+    var full: Bool {
+      guard let count, let selected else { return false }
+      return selected.location == 0 && selected.length == count
+    }
+
+    init(_ number: AnyObject, _ value: AnyObject) throws {
+      let invalid = Problem("无法核实编辑器的选区，已停止全选。")
+      // Validate each value, even if the other one isn't available.
+      if absent(number) {
+        count = nil
+      } else {
+        guard let size = number as? NSNumber,
+          ["s", "i", "l", "q", "S", "I", "L", "Q"].contains(String(cString: size.objCType)),
+          let n = number as? Int, n >= 0, n < NSNotFound
+        else { throw invalid }
+        count = n
+      }
+      if absent(value) {
+        selected = nil
+      } else {
+        var r = CFRange()
+        let limit = count ?? (NSNotFound - 1)
+        guard CFGetTypeID(value) == AXValueGetTypeID(),
+          AXValueGetType(value as! AXValue) == .cfRange,
+          AXValueGetValue(value as! AXValue, .cfRange, &r),
+          r.location >= 0, r.location <= limit, r.length >= 0, r.length <= limit - r.location
+        else { throw invalid }
+        selected = NSRange(location: r.location, length: r.length)
+      }
+    }
   }
 
-  static func execute(_ action: Action, _ scene: Scene, point: CGPoint) throws -> Delivery {
-    if case .click = action { try Task.checkCancellation() } else { try scene.checked() }
+  private struct SelectionTarget: Equatable {
+    let node: AXUIElement?
+    let role: String?
+    let subrole: String?
+    var text: TextRange?
+  }
+
+  private static func flag(_ field: AnyObject, _ expected: Bool) -> Bool {
+    absent(field) || (CFGetTypeID(field) == CFBooleanGetTypeID() && field as? Bool == expected)
+  }
+
+  // The first focus observation anchors this operation. Selecting or typing
+  // must never silently follow the user into another field or another tab.
+  // This is the input-specific equivalent of scene.checked(): it also pins the
+  // running application instance, distinguishes AXMainWindow from an actual
+  // focused window, and never asks for the contents of the editor.
+  private struct EditorSession {
+    private struct Binding: Equatable {
+      let node: AXUIElement?
+      let mainOnly: Bool
+    }
+    private let scene: Scene
+    private let owner: NSRunningApplication
+    private let root: AXUIElement
+    private let window: AXUIElement
+    private let binding: Binding
+    private static let rangeKeys = ["AXNumberOfCharacters", "AXSelectedTextRange"]
+    private static let fields = [
+      "AXRole", "AXSubrole", "AXEnabled", "AXProtectedContent", "AXWindow", "AXTopLevelUIElement",
+      "AXModal", "AXFocused", "AXHidden", "AXVisible",
+    ]
+    private static var unsafe: Problem {
+      Problem("无法核实输入焦点。请先聚焦普通编辑区，再试一次。")
+    }
+    init(_ scene: Scene) throws {
+      try Task.checkCancellation()
+      guard scene.pid != ProcessInfo.processInfo.processIdentifier, !scene.blockingSheet,
+        AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+        let owner = NSWorkspace.shared.frontmostApplication, !owner.isTerminated,
+        owner.processIdentifier == scene.pid, let window = scene.window
+      else { throw Self.unsafe }
+      self.scene = scene
+      self.owner = owner
+      self.window = window
+      let root = AXUIElementCreateApplication(scene.pid)
+      AXUIElementSetMessagingTimeout(root, 0.075)
+      self.root = root
+      binding = try Self.focus(root, window)
+      try checkWindowState(window, scene: scene, control: nil, editing: true)
+      try authorize()
+    }
+    private static func focus(_ root: AXUIElement, _ window: AXUIElement) throws -> Binding {
+      guard let f = attributes(root, ["AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement"]),
+        !f.contains(where: failed)
+      else { throw unsafe }
+      let active = element(f[2])
+      let mainOnly = absent(f[0])
+      guard active != nil || absent(f[2]),
+        mainOnly ? (active != nil && element(f[1]) == window) : element(f[0]) == window
+      else { throw unsafe }
+      return Binding(node: active, mainOnly: mainOnly)
+    }
+    private func authorize() throws {
+      try Task.checkCancellation()
+      guard !owner.isTerminated, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+        let current = NSWorkspace.shared.frontmostApplication, !current.isTerminated,
+        owner.isEqual(current), current.processIdentifier == scene.pid
+      else { throw Self.unsafe }
+      if let node = binding.node {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(node, &pid) == .success, pid == scene.pid else { throw Self.unsafe }
+      }
+    }
+    private func confirmFocus() throws {
+      guard try Self.focus(root, window) == binding else { throw Self.unsafe }
+      try authorize()
+    }
+    private func metadata(range: Bool) throws -> SelectionTarget {
+      guard let node = binding.node, !CFEqual(node, window) else {
+        return SelectionTarget(node: binding.node, role: nil, subrole: nil)
+      }
+      AXUIElementSetMessagingTimeout(node, 0.075)
+      let names = range ? Self.fields + Self.rangeKeys : Self.fields
+      guard let a = attributes(node, names), !a.contains(where: failed),
+        let role = a[0] as? String, !role.isEmpty, role != "AXWindow", role != "AXSecureTextField",
+        absent(a[1]) || (a[1] is String && a[1] as? String != "AXSecureTextField"),
+        !blocking(role, a[1] as? String), flag(a[2], true), flag(a[3], false),
+        belongs(a[4], a[5], to: window), flag(a[6], false), flag(a[7], true),
+        flag(a[8], false), flag(a[9], true)
+      else { throw Self.unsafe }
+      var target = SelectionTarget(node: node, role: role, subrole: a[1] as? String)
+      if range { target.text = try TextRange(a[Self.fields.count], a[Self.fields.count + 1]) }
+      return target
+    }
+    func open(selecting: Bool) throws -> SelectionTarget {
+      var target = try metadata(range: false)
+      if selecting, let node = target.node, let role = target.role,
+        ["AXTextField", "AXSearchField", "AXTextArea"].contains(role)
+      {
+        // Only query the length after excluding secure and protected fields.
+        guard let r = attributes(node, Self.rangeKeys), !r.contains(where: failed) else {
+          throw Self.unsafe
+        }
+        target.text = try TextRange(r[0], r[1])
+        // A stable main-window-only binding may still receive the legacy
+        // shortcut if range support is missing. It cannot authorize a range write.
+        if binding.mainOnly, target.text?.count != nil, target.text?.selected != nil {
+          throw Self.unsafe
+        }
+      }
+      return target
+    }
+    func pin(_ target: SelectionTarget) throws -> Delivery.SelectionPin {
+      guard let node = target.node, let role = target.role, let count = target.text?.count,
+        count > 0, !binding.mainOnly
+      else { throw Self.unsafe }
+      return .init(
+        owner: owner, window: window, editor: node, role: role, subrole: target.subrole,
+        count: count)
+    }
+    func verifySelection(_ pin: Delivery.SelectionPin, in target: SelectionTarget) throws {
+      guard !binding.mainOnly, pin.owner.isEqual(owner), !pin.owner.isTerminated,
+        pin.window == window, pin.editor == target.node, pin.role == target.role,
+        pin.subrole == target.subrole, pin.count == target.text?.count, target.text?.full == true
+      else { throw Problem("全选后的输入框或选区已变化，未继续操作。") }
+    }
+    func verify(_ first: SelectionTarget, afterWrite: Bool = false) throws {
+      try authorize()
+      try confirmFocus()
+      let range = first.text != nil
+      let before = try metadata(range: range)
+      if afterWrite {
+        guard before.role == first.role, before.subrole == first.subrole,
+          before.text?.count == first.text?.count, before.text?.full == true
+        else { throw Self.unsafe }
+      } else if before != first {
+        throw Problem("编辑器、文字长度或选区已变化，已停止操作。")
+      }
+      // A sheet check can block on another process. Recheck the editor
+      // after that call and finish with one fresh root focus/owner batch.
+      // AX has no atomic read-and-write primitive across processes.
+      try checkWindowState(window, scene: scene, control: nil, editing: true)
+      guard try metadata(range: range) == before else { throw Self.unsafe }
+      try confirmFocus()
+    }
+  }
+
+  private static func selectAll(_ scene: Scene) throws -> Delivery {
+    let session = try EditorSession(scene)
+    let first = try session.open(selecting: true)
+    let route = "AXSelectedTextRange"
+    var writable: DarwinBoolean = false
+    if let node = first.node, first.text?.count != nil, first.text?.selected != nil,
+      first.text?.full != true
+    {
+      let status = AXUIElementIsAttributeSettable(node, route as CFString, &writable)
+      guard status == .success || status == .attributeUnsupported || status == .notImplemented
+      else { throw Problem("无法核实全选能力，请稍后再试。") }
+      if status != .success { writable = false }
+    }
+    try session.verify(first)
+    if first.text?.full == true {
+      if first.text?.count == 0 { return Delivery(route, selection: .empty) }
+      return Delivery(route, selection: .alreadySelected, pin: try session.pin(first))
+    }
+    guard let editor = first.node, let n = first.text?.count, writable.boolValue else {
+      let sent = try key(.selectAll, scene)
+      return Delivery(sent.route, at: sent.sent, selection: .shortcutOnly)
+    }
+    var desired = CFRange(location: 0, length: n)
+    guard let value = AXValueCreate(.cfRange, &desired) else { throw Problem("无法建立选区。") }
+    try Task.checkCancellation()
+    let sent = Latency.now()
+    // No second write or keyboard fallback after an uncertain outcome.
+    guard AXUIElementSetAttributeValue(editor, route as CFString, value) == .success
+    else { throw Problem("全选请求没有得到确认，没有重复发送。") }
+    do {
+      try session.verify(first, afterWrite: true)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw Problem("已发送全选请求，未能核实选区。请检查后再输入。")
+    }
+    return Delivery(route, at: sent, selection: .verified, pin: try session.pin(first))
+  }
+
+  static func execute(
+    _ action: Action, _ scene: Scene, point: CGPoint, afterSelection: Delivery.SelectionPin? = nil
+  ) throws -> Delivery {
+    switch action {
+    case .click, .type, .key(.selectAll):
+      // press and EditorSession anchor and verify the exact target.
+      try Task.checkCancellation()
+    default: try scene.checked()
+    }
     switch action {
     case .click(let id):
       guard let target = scene.targets.first(where: { $0.id == id }), let node = scene.refs[id]
@@ -1269,20 +1819,27 @@ enum Desktop {
       e?.location = point
       return Delivery("CGScroll", at: try send(e, scene))
     case .key(let k):
+      if k == .selectAll { return try selectAll(scene) }
+      if k == .copy, let afterSelection {
+        let session = try EditorSession(scene)
+        let field = try session.open(selecting: true)
+        try session.verifySelection(afterSelection, in: field)
+        try session.verify(field)
+      }
       return try key(k, scene)
     case .type(let text):
-      let root = AXUIElementCreateApplication(scene.pid)
-      AXUIElementSetMessagingTimeout(root, 0.10)
-      guard Router.safeText(text), !IsSecureEventInputEnabled(),
-        let focused = element(root, "AXFocusedUIElement")
+      guard Router.safeText(text) else { throw Problem("请检查要输入的文字。") }
+      let session = try EditorSession(scene)
+      var firstField = try session.open(selecting: afterSelection != nil)
+      if let afterSelection { try session.verifySelection(afterSelection, in: firstField) }
+      guard let focused = firstField.node, let role = firstField.role, editable.contains(role)
       else { throw Problem("请先聚焦普通输入框，安全输入框禁止写入") }
-      AXUIElementSetMessagingTimeout(focused, 0.10)
       var writable: DarwinBoolean = false
       let status = AXUIElementIsAttributeSettable(focused, "AXSelectedText" as CFString, &writable)
       guard status == .success || status == .attributeUnsupported || status == .notImplemented
       else { throw Problem("无法核实输入框状态，已停止输入。") }
       if status == .success && writable.boolValue {
-        try verifyInput(focused, root: root, scene: scene)
+        try session.verify(firstField)
         let sent = Latency.now()
         guard
           AXUIElementSetAttributeValue(focused, "AXSelectedText" as CFString, text as CFString)
@@ -1296,7 +1853,7 @@ enum Desktop {
       var buffer = [UniChar]()
       func flush() throws {
         guard !buffer.isEmpty else { return }
-        try verifyInput(focused, root: root, scene: scene)
+        try session.verify(firstField)
         for down in [true, false] {
           let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
           event?.flags = []
@@ -1304,6 +1861,9 @@ enum Desktop {
           let sent = try send(event, scene)
           if first == nil { first = sent }
         }
+        // Only the first chunk replaces the selection. Subsequent chunks
+        // must still match the same editor, window and application instance.
+        firstField.text = nil
         buffer.removeAll(keepingCapacity: true)
       }
       for scalar in text.unicodeScalars {

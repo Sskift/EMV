@@ -771,30 +771,35 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
   private func inspectNextClose<T>(
     within ms: Double, check: () throws -> Void, read: () throws -> T
   ) async throws -> T {
-    let deadline = min(created + 30_000, Latency.now() + min(ms, 360))
+    // A slow AX read consumes the spacing itself. Do not add another
+    // 24–96 ms after a 120 ms IPC timeout. For immediate invalid references
+    // the six retry slots are at 24, 72, 144, 240, 336 and 432 ms.
+    let deadline = min(created + 30_000, Latency.now() + min(ms, 600))
+    func checkDeadline() throws {
+      try check()
+      guard Latency.now() < deadline else {
+        throw Problem("复查剩余窗口超时，未继续发送关闭请求。")
+      }
+    }
     var retries = 0
     while true {
       try Task.checkCancellation()
-      if retries > 0 {
-        try check()
-        guard Latency.now() < deadline else { throw WindowReadInProgress() }
-      }
+      if retries > 0 { try checkDeadline() }
+      let started = Latency.now()
       let item: T
       do {
         item = try read()
       } catch let transient as WindowReadInProgress {
         try Task.checkCancellation()
         try check()
-        let delay = 24 * (retries + 1)
-        guard retries < 4, Latency.now() + Double(delay) < deadline else { throw transient }
+        let now = Latency.now()
+        let next = started + Double(min(96, 24 * (retries + 1)))
+        guard retries < 6, max(now, next) < deadline else { throw transient.closeFailure }
         retries += 1
-        try await Task.sleep(for: .milliseconds(delay))
+        if next > now { try await Task.sleep(for: .milliseconds(next - now)) }
         continue
       }
-      if retries > 0 {
-        try check()
-        guard Latency.now() < deadline else { throw WindowReadInProgress() }
-      }
+      if retries > 0 { try checkDeadline() }
       return item
     }
   }
@@ -843,6 +848,23 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
 }
 
 struct WindowReadInProgress: LocalizedError {
+  // Fixed field groups only. Never include window titles, handles or values.
+  enum Site: String {
+    case application = "应用窗口列表"
+    case focus = "焦点控件"
+    case top = "焦点控件所属窗口"
+    case listed = "列表中的窗口"
+    case target = "目标窗口"
+    case button = "关闭按钮"
+  }
+  var site: Site?
+  var invalidated = false
+  var closeFailure: Problem {
+    let group = site?.rawValue ?? "窗口信息"
+    let reason = invalidated ? "\(group)的引用已失效" : "未能读取\(group)"
+    return Problem("\(reason)，未继续发送关闭请求。请重新核对剩余窗口。")
+  }
+
   var errorDescription: String? { "窗口正在变化或应用未及时响应，请稍后重试。" }
 }
 
@@ -1033,12 +1055,16 @@ private struct MacWindows: WindowDriver {
       }, markSent: markSent, native: { app.activate(options: []) })
   }
 
-  private func attributes(_ node: ID, _ names: [String]) throws -> [AnyObject] {
+  private func attributes(_ node: ID, _ names: [String], at site: WindowReadInProgress.Site) throws
+    -> [AnyObject]
+  {
     try Task.checkCancellation()
     AXUIElementSetMessagingTimeout(node, 0.12)
     var values: CFArray?
     let status = AXUIElementCopyMultipleAttributeValues(node, names as CFArray, [], &values)
-    if status == .invalidUIElement || status == .cannotComplete { throw WindowReadInProgress() }
+    if status == .invalidUIElement || status == .cannotComplete {
+      throw WindowReadInProgress(site: site, invalidated: status == .invalidUIElement)
+    }
     guard status == .success, let fields = values as? [AnyObject], fields.count == names.count
     else { throw Problem("应用未能及时返回窗口信息，已停止操作。") }
     return fields
@@ -1070,7 +1096,8 @@ private struct MacWindows: WindowDriver {
     guard isCurrent(owner), let pid = owner.pid else { throw WindowInstanceLost() }
     let root = AXUIElementCreateApplication(pid)
     let a = try attributes(
-      root, ["AXWindows", "AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement"])
+      root, ["AXWindows", "AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement"], at: .application
+    )
     let main = element(a[2])
     let actualFocus = element(a[1])
     let focus = actualFocus ?? main
@@ -1099,13 +1126,13 @@ private struct MacWindows: WindowDriver {
           focused: true, main: false) == .blocking
       }
       let properties = ["AXRole", "AXSubrole", "AXModal"]
-      let state = try attributes(active, properties + ["AXTopLevelUIElement"])
+      let state = try attributes(active, properties + ["AXTopLevelUIElement"], at: .focus)
       if blocking(state) {
         snapshot.modal = true
       } else if let top = element(state[3]), top != focus, top != main, top != active,
         belongs(top, to: owner)
       {
-        snapshot.modal = blocking(try attributes(top, properties))
+        snapshot.modal = blocking(try attributes(top, properties, at: .top))
       }
     }
     var seen = Set<ID>()
@@ -1118,7 +1145,7 @@ private struct MacWindows: WindowDriver {
         [
           "AXRole", "AXSubrole", "AXModal", "AXTitle", "AXMinimized", "AXFullScreen",
           "AXPosition", "AXSize", "AXCloseButton", "AXFocused", "AXMain",
-        ])
+        ], at: .listed)
       guard let role = fields[0] as? String else { throw Problem("无法确认窗口类型。") }
       let classification = WindowRole.classify(
         role: role, subrole: fields[1] as? String, modal: fields[2] as? Bool,
@@ -1204,14 +1231,15 @@ private struct MacWindows: WindowDriver {
     let key = kind == .zoom ? "AXZoomButton" : "AXCloseButton"
     var properties = [key, "AXTitle", "AXModal"]
     if kind == .closeAll { properties.append("AXSheets") }
-    let fields = try attributes(window, properties)
+    let fields = try attributes(window, properties, at: .target)
     if kind == .closeAll, let sheets = fields[3] as? NSArray, sheets.count > 0 {
       throw Problem("应用正在等待确认，请手动处理对话框。")
     }
     guard let button = element(fields[0]), belongs(button, to: owner),
       (fields[1] as? String ?? "") == item.title, fields[2] as? Bool != true
     else { throw Problem("窗口已变化或不支持这项操作。") }
-    let control = try attributes(button, ["AXRole", "AXSubrole", "AXEnabled", "AXWindow"])
+    let control = try attributes(
+      button, ["AXRole", "AXSubrole", "AXEnabled", "AXWindow"], at: .button)
     guard control[0] as? String == "AXButton", (control[1] as? String ?? key) == key,
       control[2] as? Bool == true, element(control[3]) == window
     else { throw Problem("窗口按钮不可用，请检查是否有待处理的对话框。") }

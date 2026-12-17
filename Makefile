@@ -90,6 +90,7 @@ test-miniwob:
 
 test-desktop-results:
 	python3 -B scripts/check-desktop-report.py
+	python3 -B scripts/selection_report.py
 	python3 -B scripts/desktop_report.py
 	python3 -B scripts/named_editor_report.py --interrupted docs/data/desktop-06/named-063/01.ndjson docs/data/desktop-06/named-063/0[2-6].ndjson
 	python3 -B scripts/named_editor_report.py docs/data/desktop-06/named-064.ndjson

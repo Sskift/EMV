@@ -2,7 +2,9 @@
 
 EMV 是一款常驻程序坞和菜单栏的 macOS 语音助手。可以直接说「打开计算器」「列出访达的窗口」或「在文本编辑里全选」。问「怎样在 Mac 上截取部分屏幕」时，屏幕浮窗会逐段给出回答。操作时，浮窗会说明要做的事、是否需要确认以及结果。你可以随时停止。
 
-[0.6.8 跨应用实测](docs/desktop-068.md) · [0.6.7 预读对照](docs/desktop-067.md) · [历次真实语音与回答](docs/desktop-06.md) · [桌面感知与 MCP](docs/perception.md) · [真实截图定位](docs/grounding.md) · [MiniWoB++ 基准](docs/miniwob.md) · [授权与升级](docs/permissions.md) · [Skydive 技术调研](docs/skydive.md) · [语音切片与模型对照](docs/models.md) · [逐项记录](docs/data)
+[0.6.9 离线回归](docs/desktop-069.md) · [0.6.8 跨应用实测](docs/desktop-068.md) · [0.6.7 预读对照](docs/desktop-067.md) · [历次真实语音与回答](docs/desktop-06.md) · [桌面感知与 MCP](docs/perception.md) · [真实截图定位](docs/grounding.md) · [MiniWoB++ 基准](docs/miniwob.md) · [授权与升级](docs/permissions.md) · [Skydive 技术调研](docs/skydive.md) · [语音切片与模型对照](docs/models.md) · [逐项记录](docs/data)
+
+主分支 0.6.9 增加了选区读回、全选后立即续步和切窗后的按键核验。0.6.8 及更早版本的实测数据保留原版本。安装新构建前请检查[签名与授权](docs/permissions.md)，临时签名变化可能需要 macOS 重新授权。
 
 <img src="docs/ui/061/main-answer.png" alt="EMV 主界面与回答示例" width="610">
 

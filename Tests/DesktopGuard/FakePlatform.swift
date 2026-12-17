@@ -38,7 +38,7 @@ enum AXError {
   case success, attributeUnsupported, notImplemented, cannotComplete, noValue
   case failure, illegalArgument, apiDisabled, invalidUIElement
 }
-enum AXValueType { case cgPoint, cgSize, axError }
+enum AXValueType { case cgPoint, cgSize, axError, cfRange }
 typealias AXValue = NSValue
 
 final class Fixture {
@@ -64,6 +64,13 @@ final class Fixture {
   var hitStatus = AXError.success
   var hitPoints = [CGPoint]()
   var controlScans = 0
+  var inspectScan: ((Int) -> Void)?
+  var inspectFocus: (() -> (AXError, AnyObject?))?
+  var inspectRoot: ((Int, [AnyObject]) -> (AXError, [AnyObject]?))?
+  var onSelectionWrite: ((NSRange) -> Void)?
+  var onTextWrite: ((String) -> Void)?
+  var onSelectionRead: (() -> Void)?
+  var inspectRead: (([String]) -> Void)?
   var front = true
   var trusted = true
   var secure = false
@@ -136,13 +143,24 @@ func AXUIElementSetMessagingTimeout(_ node: AXUIElement, _ timeout: Float) {}
 // in a Foundation-only fixture can otherwise report the same CFTypeID.
 func CFGetTypeID(_ value: AnyObject) -> CFTypeID {
   if value is AXUIElement { return AXUIElementGetTypeID() }
+  if let n = value as? NSNumber, String(cString: n.objCType) == "c" { return CFBooleanGetTypeID() }
   if value is AXValue, !(value is NSNumber) { return AXValueGetTypeID() }
   return 0
 }
 func AXUIElementGetTypeID() -> CFTypeID { 1 }
 func AXValueGetTypeID() -> CFTypeID { 2 }
 func AXValueGetType(_ v: AXValue) -> AXValueType {
-  v === Fixture.current.errorField ? .axError : .cgPoint
+  if v === Fixture.current.errorField { return .axError }
+  return strcmp(v.objCType, NSValue(range: NSRange()).objCType) == 0 ? .cfRange : .cgPoint
+}
+func AXValueGetValue(_ v: AXValue, _ type: AXValueType, _ range: inout CFRange) -> Bool {
+  guard type == .cfRange && AXValueGetType(v) == .cfRange else { return false }
+  range = CFRange(location: v.rangeValue.location, length: v.rangeValue.length)
+  return true
+}
+func AXValueCreate(_ type: AXValueType, _ value: inout CFRange) -> AXValue? {
+  guard type == .cfRange else { return nil }
+  return NSValue(range: NSRange(location: value.location, length: value.length))
 }
 func AXValueGetValue(_ v: AXValue, _ type: AXValueType, _ error: inout AXError) -> Bool {
   guard type == .axError, v === Fixture.current.errorField else { return false }
@@ -160,6 +178,14 @@ func AXValueGetValue(_ v: AXValue, _ type: AXValueType, _ size: inout CGSize) ->
 func AXUIElementCopyAttributeValue(
   _ node: AXUIElement, _ key: CFString, _ output: inout CFTypeRef?
 ) -> AXError {
+  Fixture.current.inspectRead?([key as String])
+  if node === Fixture.current.root, key as String == "AXFocusedWindow",
+    let inspect = Fixture.current.inspectFocus
+  {
+    let (status, value) = inspect()
+    output = value
+    return status
+  }
   if key as String == "AXSubrole", let read = Fixture.current.subroleRead {
     let (status, value) = read(node)
     output = value
@@ -172,8 +198,19 @@ func AXUIElementCopyMultipleAttributeValues(
   _ node: AXUIElement, _ keys: CFArray, _ options: [Int], _ output: inout CFArray?
 ) -> AXError {
   guard !node.batchFailure else { return .cannotComplete }
+  Fixture.current.inspectRead?(keys as! [String])
+  if (keys as! [String]).contains("AXSelectedTextRange") {
+    Fixture.current.onSelectionRead?()
+  }
   if node === Fixture.current.b, (keys as! [String]) == Desktop.fields {
     Fixture.current.controlScans += 1
+    Fixture.current.inspectScan?(Fixture.current.controlScans)
+    if let inspect = Fixture.current.inspectRoot {
+      let (status, values) = inspect(
+        Fixture.current.controlScans, Desktop.fields.map { node[$0] ?? NSNull() })
+      output = values.map { $0 as CFArray }
+      return status
+    }
   }
   output = (keys as! [String]).map { node[$0] ?? NSNull() } as CFArray
   return .success
@@ -191,6 +228,18 @@ func AXUIElementSetAttributeValue(_ node: AXUIElement, _ key: CFString, _ value:
 {
   let fixture = Fixture.current
   fixture.events.append("\(key):\(node.name)")
+  if key as String == "AXSelectedTextRange", fixture.writeResult == .success {
+    guard let v = value as? NSValue, AXValueGetType(v) == .cfRange else { return .illegalArgument }
+    if let write = fixture.onSelectionWrite {
+      write(v.rangeValue)
+    } else {
+      node["AXSelectedTextRange"] = v
+    }
+  }
+  if key as String == "AXSelectedText", fixture.writeResult == .success {
+    guard let text = value as? String else { return .illegalArgument }
+    fixture.onTextWrite?(text)
+  }
   return fixture.writeResult
 }
 func AXUIElementCopyActionNames(_ node: AXUIElement, _ names: inout CFArray?) -> AXError {
