@@ -1,6 +1,6 @@
 # EMV 0.6.5 与 0.6.6 的真实桌面验证
 
-[早期语音和问答](desktop-06.md) · [0.6.4 真实窗口](desktop-064.md) · [复现步骤](../Tests/LiveVerification/README.md) · [桌面视频和 MCP](perception.md)
+[0.6.7 后续复测](desktop-067.md) · [早期语音和问答](desktop-06.md) · [0.6.4 真实窗口](desktop-064.md) · [复现步骤](../Tests/LiveVerification/README.md) · [桌面视频和 MCP](perception.md)
 
 本轮将指令输入已安装 EMV 主界面的「提问或下达指令」，并查看目标应用的实际状态。主界面底部的练习区没有参与。后台测试用辅助功能在 EMV 保持后台时提交文字，不使用麦克风，不播放语音，不请求云模型。诊断程序单独运行并明确标出。
 

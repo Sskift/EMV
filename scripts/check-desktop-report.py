@@ -8,6 +8,7 @@ from collections import Counter
 import desktop_report as audit
 import front_report as front
 import named_editor_report as named
+import prefetch_report as prefetch
 
 
 class EditorTests(unittest.TestCase):
@@ -215,6 +216,74 @@ class NamedTests(unittest.TestCase):
         for bad in (rows[:-1], rows[::-1], ["42 note calc", *rows], [*rows, "nan read calc calc 1"]):
             with self.assertRaises(ValueError):
                 front.parse(bad, False)
+
+    def test_focus_requires_a_simultaneous_target_read(self):
+        data = dict(front=1, focus=2, both=1, snapshots=3, transient=1, missing=0, main_only=1)
+        rows = [dict(row, focus_reads=data) for row in self.rows]
+        named.verify(rows)
+        for k, v in (("front", 4), ("both", 0), ("focus", 3), ("main_only", -1),
+                     ("transient", False), ("snapshots", 1), ("both", 2), ("title", "doc")):
+            with self.subTest(key=k), self.assertRaises(ValueError):
+                named.verify([dict(rows[0], focus_reads={**data, k: v}), *rows[1:]])
+        stopped = {**{k: v for k, v in self.rows[0].items() if k in named.STOP_FIELDS},
+                   "verified": False, "stage": "window",
+                   "focus_reads": {**data, "front": 0, "both": 0}}
+        named.verify([stopped], allow_stops=True)
+
+    def test_only_isolated_empty_lookups_are_allowed(self):
+        line = lambda t, n: f"{t} read editor editor {n}"
+        trace = [line(20 * i, n) for i, n in enumerate([1, 2, 0, 2, 1])]
+        self.assertEqual(front.parse(trace, False)[0][2][-1], 0)
+        for bad in (trace[:-1], [*trace[:3], line(48, 0), *trace[3:]],
+                    [*trace[:3], line(99, 2), line(120, 1)], [line(0, 1), line(25, 0), line(40, 1)]):
+            with self.assertRaises(ValueError):
+                front.parse(bad, False)
+        events = [(100, "calc"), (220, "editor")]
+        for mismatch in ([], events[:1], list(reversed(events))):
+            with self.assertRaises(ValueError):
+                front.compare_events(events, mismatch)
+
+    def test_observer_and_installed_diagnostic_change_separately(self):
+        folder = prefetch.DATA / "front-066-followup"
+        followup = prefetch.DATA / "named-066-followup"
+        passed = total = 0
+        for n in range(19, 23):
+            rows = named.verify([json.loads(s) for s in (followup / f"{n}.ndjson").read_text().splitlines()],
+                                allow_stops=True)
+            self.assertEqual(rows[-1]["stage"], "window")
+            passed += sum(r["verified"] for r in rows)
+            total += len(rows)
+            with contextlib.redirect_stdout(io.StringIO()):
+                summary = front.summarize(folder, n, controller=n > 19)
+            self.assertEqual(summary["poll"][-1], 0)
+            for arm in set(summary) - {"poll"}:
+                self.assertEqual(summary[arm][1], summary[arm][2])
+        self.assertEqual((passed, total), (6, 10))
+
+    def test_matched_lead_comparison_stops_at_the_first_failure(self):
+        spec = prefetch.settings()
+        initial = {i: prefetch.batch("067", i, True) for i in range(23, 28)}
+        paired = {i: prefetch.batch("067-paired", i, on) for i, on in spec.items()}
+        runs = {**initial, **paired}
+        rows = [r for run in runs.values() for r in run]
+        self.assertEqual((len(rows), sum(r["verified"] for r in rows)), (99, 98))
+        self.assertTrue(all(r["focus_reads"]["snapshots"] == r["focus_reads"]["both"] == 1
+                            for r in rows))
+        self.assertEqual(paired[31][-1]["stage"], "key")
+        self.assertEqual([i for i, run in runs.items() if not run[-1]["verified"]], [31])
+        self.assertEqual(prefetch.observations(runs), dict(
+            poll=(2264, 1387, 940, 52, 0), notify=(2264, 1385, 1385, 52, 52)))
+        comparisons = prefetch.matched(paired, spec)
+        self.assertEqual([len(comparisons[x]) for x in [False, True]], [16, 16])
+        self.assertTrue(all(not a["reused"] and b["reused"] for a, b in comparisons[True]))
+        self.assertEqual([sum(a[k] > b[k] for a, b in comparisons[True]) for k in named.TIMES],
+                         [15, 11, 13])
+        with self.assertRaises(ValueError):
+            prefetch.matched(paired, {**spec, 28: True})
+        with self.assertRaises(ValueError):
+            prefetch.batch("067-paired", 29, False)
+        with self.assertRaises(ValueError):
+            prefetch.matched({**paired, 28: paired[28][1:]}, spec)
 
     def test_require_complete_and_ordered_evidence(self):
         for k, v in (("reused", True), ("before_length", audit.N), ("after_location", 1),

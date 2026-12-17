@@ -95,6 +95,12 @@ test-desktop-results:
 	python3 -B scripts/named_editor_report.py docs/data/desktop-06/named-064.ndjson
 	python3 -B scripts/named_editor_report.py --all-attempts docs/data/desktop-06/named-066/*.ndjson
 	python3 -B scripts/front_report.py docs/data/desktop-06/front-066 16 17 18
+	python3 -B scripts/named_editor_report.py --all-attempts docs/data/desktop-06/named-066*/*.ndjson
+	python3 -B scripts/front_report.py docs/data/desktop-06/front-066-followup 19
+	python3 -B scripts/front_report.py docs/data/desktop-06/front-066-followup --controller 20 21 22
+	python3 -B scripts/named_editor_report.py docs/data/desktop-06/named-067/*.ndjson
+	python3 -B scripts/named_editor_report.py --all-attempts docs/data/desktop-06/named-067*/*.ndjson
+	python3 -B scripts/prefetch_report.py
 
 .PHONY: test-window-text
 test-window-text:
@@ -117,6 +123,7 @@ test-perception:
 	python3 -B Tests/Perception/ScreenSpot/test_score.py
 	python3 -B Tests/Perception/ScreenSpot/score.py Tests/Perception/ScreenSpot/measurements.csv
 	python3 -B Tests/Perception/Screen2AX/ambiguity.py
+	python3 -B Tests/Perception/Screen2AX/preview.py
 	python3 -B Tests/Perception/Screen2AX/test_evaluate.py
 	python3 -B Tests/Perception/Screen2AX/evaluate.py Tests/Perception/Screen2AX/measurements.csv
 	python3 -B Tests/Perception/Screen2AX/test_rank.py

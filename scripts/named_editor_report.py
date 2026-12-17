@@ -14,6 +14,19 @@ FIELDS = set(TIMES) | set(("index prepare reused lead_ms verified document_lengt
 STOP_FIELDS = (FIELDS - set(TIMES) - {"after_location", "after_length"}) | {"stage"}
 
 
+def verify_focus(r, ref):
+    # Build 17 adds opt-in, aggregated readbacks. Older rows have no counters.
+    data = r["focus_reads"]
+    check(type(data) is dict and set(data) == {
+        "front", "focus", "both", "snapshots", "transient", "main_only", "missing"
+    }, ref)
+    check(all(type(n) is int and n >= 0 for n in data.values()), ref)
+    count, a, b, both = (data[k] for k in ("snapshots", "front", "focus", "both"))
+    check(max(0, a + b - count) <= both <= min(a, b) <= max(a, b) <= count, ref)
+    check(b + data["main_only"] + data["missing"] <= count, ref)
+    check(not r["verified"] or both > 0, ref)
+
+
 def verify(records, *, allow_stops=False):
     """The default paired analysis must never accept a partial run.
 
@@ -27,11 +40,13 @@ def verify(records, *, allow_stops=False):
     for i, (r, goal) in enumerate(zip(records, KEYS)):
         ref = ("named", i)
         stop = stopped and i == len(records) - 1
-        check(set(r) == (STOP_FIELDS if stop else FIELDS), ref)
+        check(set(r) - {"focus_reads"} == (STOP_FIELDS if stop else FIELDS), ref)
         check(type(r["index"]) is int and r["index"] == i, ref)
         check(r["verified"] is (not stop) and r["prepare"] is bool(i % 2), ref)
         check(type(r["reused"]) is bool and (r["prepare"] or not r["reused"]), ref)
         check(type(r["document_length"]) is int and r["document_length"] == N, ref)
+        if "focus_reads" in r:
+            verify_focus(r, ref)
         for k in (("lead_ms",) if stop else (*TIMES, "lead_ms")):
             check(type(r[k]) in (int, float) and math.isfinite(r[k]) and r[k] >= 0, ref)
         for k in ("before_location", "before_length"):
@@ -79,6 +94,10 @@ def report_attempts(runs):
     print("All attempts, verified / attempted:", len(passed), "/", len(rows))
     for stage in ("window", "key"):
         print("stopped at", stage, sum(r.get("stage") == stage for r in rows))
+    evidence = [r["focus_reads"] for r in rows if "focus_reads" in r]
+    if evidence:
+        print("focus records", len(evidence), "totals",
+              {k: sum(row[k] for row in evidence) for k in sorted(evidence[0])})
     for prepare in (False, True):
         group = [r for r in rows if r["prepare"] is prepare]
         print("early draft", prepare, "prefetch used", sum(r["reused"] for r in group),

@@ -143,3 +143,35 @@ pair="$(bash Tests/LiveVerification/build-window-pair.sh)" && open "$pair"
 3. 对「晴天」显示编号。看到图标旁的实际编号后说「指向 1 号」，换成屏幕上的数字。两个计数都应保持为 0。重新显示编号后，选择「点击 1 号」并取消，检查没有变化。
 4. 再次显示编号，在 10 秒内明确说出编号、核对后确认。只应改变「晴天」的计数。「晴天归档」仍应为 0。编号超过 10 秒就应停止。两个窗口应分别核查。
 5. 最后在这个临时程序上试「现在把我的 EMVPair 窗口都关掉」。核对窗口数量，再分别试取消和确认。不要在真实文档或浏览器窗口复现关闭。原进程在最后一次发送后退出时，可能只收到原进程退出的证据，应与逐个读回窗口消失分开记分。
+
+### 同一临时稿和两种设置
+
+[0.6.7 的开关对照](../../docs/desktop-067.md)只用本地临时文档。关闭共享推理上下文，打开回答浮窗。按 [order.csv](../../docs/data/desktop-06/named-067-paired/order.csv) 调整「边听边规划」，1 为打开，0 为关闭。每批在新诊断进程运行一次 `--named-editor-check`。不论开关，六条固定指令的第 2、4、6 条都会先将同样的文本交给 `draft` 并等待约 300 ms。开关关闭时不得复用任何窗口查询。每批结束后核实只关闭刚才新建且没有编辑过的测试文档，恢复原来打开的窗口数。完成后恢复原选项。
+
+若数据中某条有明确中断，使用 `--all-attempts` 保留这一条。按相邻两批中同一位置做配对，缺项不跨批补齐。`focus_reads` 只在实际返回了切换回执后可用。`snapshots` 为成功读取次数，`transient` 为瞬时失败次数，`front` 与 `focus` 分别记下目标进程和目标焦点，`both` 要求同次读到两者。`main_only` 只有主窗口信息，不能据此发键。仅复算不需要桌面权限。
+
+```sh
+python3 -B scripts/prefetch_report.py
+make test-desktop-results
+```
+
+### 比较常驻控制器与原生的激活通知
+
+可选的第三个旁观进程使用正式的 `Control.observeDesktop()`。它的 `note` 行来自控制器发布的应用名，映射为 `editor` 或 `calc`。它与发指令的进程分离，不发送输入，不查控件或屏幕。以下命令从仓库根目录使用 Bash 构建。
+
+```bash
+swift build -c release --target VoiceCore
+files=()
+for file in Sources/EMV/*.swift; do
+  if [[ "$file" != Sources/EMV/Application.swift ]]; then files+=("$file"); fi
+done
+swiftc -parse-as-library -O -D EMV_OBSERVER -I .build/release/Modules \
+  .build/release/VoiceCore.build/*.swift.o "${files[@]}" \
+  Tests/LiveVerification/WatchFront.swift -o .build/watch-control
+```
+
+在 `poll` 和 `notify` 旁边同时启动 `.build/watch-control control "$origin"`，使用三个程序共享的同一毫秒起点。把结果按同批次存为 `20-control.txt` 等文件。若原生订阅与控制器回调在次序或个数上不同，下面的对照会失败。稳定时段计算排除激活后头 55 ms。遇到孤立的实例数量查询空值时原样记录，不算作有效样本。
+
+```sh
+python3 -B scripts/front_report.py docs/data/desktop-06/front-066-followup --controller 20 21 22
+```
