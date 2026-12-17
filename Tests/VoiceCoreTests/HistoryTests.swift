@@ -2,6 +2,25 @@ import Foundation
 import VoiceCore
 
 func checkHistory() {
+  var timeline = DispatchTimeline()
+  for bad in [Double.nan, -.infinity, .infinity, -3] { timeline.record(bad) }
+  equal(timeline.note(acousticToFinal: nil), "")
+  timeline.record(20, switching: true)
+  timeline.record(17)
+  timeline.record(61)
+  timeline.record(80, switching: true)
+  equal(timeline.count, 1)
+  equal(timeline.note(acousticToFinal: 250), "  ·  音尾后切窗请求 270 ms，操作派发 311 ms")
+  timeline.record(98)
+  timeline.record(128)
+  timeline.record(91)
+  equal(timeline.count, 3)
+  equal(timeline.note(acousticToFinal: nil), "  ·  定稿后切窗请求 20 ms，首步派发 61 ms，末步派发 128 ms")
+  equal(timeline.note(acousticToFinal: 200), "  ·  音尾后切窗请求 220 ms，首步派发 261 ms，末步派发 328 ms")
+  equal(timeline.note(acousticToFinal: .nan), "")
+  timeline = DispatchTimeline()
+  timeline.record(40)
+  equal(timeline.note(acousticToFinal: 260), "  ·  音尾后操作派发 300 ms")
   var h = DispatchHistory()
   func add(
     _ s: Double?, _ delay: Double?, _ wait: Double? = nil,

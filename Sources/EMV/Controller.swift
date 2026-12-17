@@ -170,6 +170,7 @@ struct Measurements {
   }
   private var numbered: (scene: Scene, suggested: Bool)?
   private var namedTrial: EditorProof?
+  private var timeline = DispatchTimeline()
   private var labelClock: Double = 0
   private var end: Double?
   private var acousticTail: Double?
@@ -738,6 +739,7 @@ struct Measurements {
     command = id
     working = true
     answering = intent.isQuestion
+    timeline = DispatchTimeline()
     statusChanged?()
     problem = false
     transcript = text
@@ -995,7 +997,12 @@ struct Measurements {
           }
         }
       } catch {
-        if command == id && !Task.isCancelled { fail(error) }
+        if command == id && !Task.isCancelled {
+          fail(error)
+          if !lab, !answering, timeline.count > 0, !(error is CancellationError) {
+            reply("已派发 \(timeline.count) 步，后续操作已停止。" + message + latencyNote, .error)
+          }
+        }
       }
     }
   }
@@ -1004,6 +1011,7 @@ struct Measurements {
   private func recordFirstDispatch(
     _ sent: Double, remote: Bool = false, reviewed: Bool = false, exercise: Bool = false
   ) {
+    timeline.record(sent - metric.origin, switching: metric.switched && metric.dispatched == nil)
     if metric.dispatched != nil {
       if metric.switched && metric.afterSwitch == nil { metric.afterSwitch = sent - metric.origin }
       return
@@ -1164,11 +1172,7 @@ struct Measurements {
     }
   }
   private var latencyNote: String {
-    guard let total = metric.total, metric.useAcousticTail else { return "" }
-    if metric.switched, let control = metric.afterSwitch {
-      return String(format: "  ·  切窗 %.0f ms，操作 %.0f ms", total, control + (metric.asr ?? 0))
-    }
-    return "  ·  首步 " + String(format: "%.0f ms", total)
+    timeline.note(acousticToFinal: metric.useAcousticTail ? metric.asr : nil)
   }
   private func perform(
     _ action: Action, scene: Scene, lab: Bool, drive: Bool, remote: Bool, id: UUID,
@@ -1570,12 +1574,15 @@ extension Control {
       plan, confirmed: confirmed, sourcePID: startingPID)
     try Task.checkCancellation()
     guard command == id else { return }
-    if let sent = result.sent, result.success || result.completed > 0 {
+    // An accepted final close followed by verified termination has no live
+    // window left to inspect. Preserve that distinction in the receipt.
+    let finished = result.success || result.finishedByExit
+    if let sent = result.sent, finished || result.completed > 0 {
       recordFirstDispatch(sent, reviewed: confirmed)
     }
-    problem = !result.success
+    problem = !finished
     message = result.message
-    reply(result.message + (confirmed ? "" : latencyNote), result.success ? .action : .error)
+    reply(result.message + (confirmed ? "" : latencyNote), finished ? .action : .error)
   }
 
   /// A named app or the previous external app can be addressed while the

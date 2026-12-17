@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import CoreText
 import Foundation
@@ -122,6 +123,18 @@ private final class TextFixtures {
     check(!OCRWords.samePosition(full, full.insetBy(dx: -8, dy: 0)), "size tolerance")
   }
 
+  private func info(
+    _ id: UInt32, _ owner: Int32, _ bounds: CGRect, layer: Int = 0, alpha: Double = 1
+  ) -> [String: Any] {
+    [
+      kCGWindowNumber as String: NSNumber(value: id),
+      kCGWindowOwnerPID as String: NSNumber(value: owner),
+      kCGWindowBounds as String: bounds.dictionaryRepresentation,
+      kCGWindowLayer as String: NSNumber(value: layer),
+      kCGWindowAlpha as String: NSNumber(value: alpha),
+    ]
+  }
+
   private func surfaces() throws {
     typealias Surface = WindowText.Surface
     let wanted = Surface(id: 7, pid: 41, frame: frame, visible: true)
@@ -137,30 +150,26 @@ private final class TextFixtures {
         _ = try Surface.choose(stack, pid: 41, frame: frame, expected: 7)
       }
     }
-    func info(_ id: UInt32, _ owner: Int32, _ bounds: CGRect, alpha: Double = 1) -> [String: Any] {
-      [
-        kCGWindowNumber as String: NSNumber(value: id),
-        kCGWindowOwnerPID as String: NSNumber(value: owner),
-        kCGWindowBounds as String: bounds.dictionaryRepresentation,
-        kCGWindowAlpha as String: NSNumber(value: alpha),
-      ]
-    }
     let window = info(7, 41, frame)
     let target = CGRect(x: -1100, y: 180, width: 80, height: 20)
     let panel = info(12, 51, target)
-    let pointer = info(22, getpid(), target)
+    let pointer = info(22, getpid(), CGRect(origin: target.origin, size: Surface.pointerSize))
     let outside = info(5, 51, target.offsetBy(dx: 350, dy: 100))
     let clear = info(4, 41, frame, alpha: 0)
+    var hits = [CGPoint]()
     try Surface.checkStack(
-      [pointer, outside, clear, window, panel], rect: target, pid: 41,
-      windowID: 7, ignoring: [22])
-    check(true, "clear target despite lower windows and transparent pointer")
+      { [pointer, outside, clear, window, panel] }, rect: target, pid: 41,
+      windowID: 7, ignoring: [22], display: nil, identity: { _ in nil },
+      verifyHit: { hits.append($0) })
+    check(hits == [CGPoint(x: target.midX, y: target.midY)], "normal center hit")
     for stack in [
       [panel, window], [info(88, 41, frame), window], [info(7, 51, frame)],
       [outside, panel], [[:], window], [pointer, window],
     ] {
       try blocked("covered, malformed or missing window") {
-        try Surface.checkStack(stack, rect: target, pid: 41, windowID: 7, ignoring: [])
+        try Surface.checkStack(
+          { stack }, rect: target, pid: 41, windowID: 7, ignoring: [], display: nil,
+          identity: { _ in nil }, verifyHit: { _ in })
       }
     }
     let gate = WindowText.Approval()
@@ -169,9 +178,229 @@ private final class TextFixtures {
     try blocked("replayed approval") { try gate.claim(confirmed: true) }
   }
 
+  private func dockCover() throws {
+    typealias Surface = WindowText.Surface
+    typealias Identity = Surface.DockIdentity
+    typealias Stack = [[String: Any]]
+    let bounds = CGRect(x: -1440, y: -330, width: 1440, height: 900)
+    let screen = CGRect(x: -1440, y: 42, width: 1440, height: 900)
+    let visible = CGRect(x: -1350, y: 92, width: 1350, height: 826)
+    let display = Surface.Display(bounds: bounds, screen: screen, visible: visible)!
+    check(
+      display.work == CGRect(x: -1350, y: -306, width: 1350, height: 826),
+      "AppKit to Quartz work area on secondary screen")
+    check(
+      Surface.Display(bounds: bounds, screen: visible, visible: visible) == nil,
+      "mismatched display coordinates")
+    check(
+      Surface.Display(bounds: bounds, screen: screen, visible: screen.offsetBy(dx: 0, dy: 2))
+        == nil,
+      "invalid visible area")
+    let target = CGRect(x: -1100, y: 180, width: 80, height: 20)
+    let level = Int(CGWindowLevelForKey(.dockWindow))
+    let dock = info(6, 82, bounds, layer: level)
+    let window = info(7, 41, bounds)
+    let tiny = CGRect(x: target.minX + 1, y: target.minY + 1, width: 2, height: 2)
+    let panel = info(8, 99, tiny, layer: level + 1)
+    let expected = [dock, window]
+    let path = "/System/Library/CoreServices/Dock.app"
+    let executable = path + "/Contents/MacOS/Dock"
+    func identity(
+      pid: pid_t = 82, bundle: String = "com.apple.dock", file: String? = nil,
+      binary: String? = nil, signed: Bool = true
+    ) -> Identity {
+      Identity(
+        pid: pid, bundle: bundle, path: file ?? path, executable: binary ?? executable,
+        appleSigned: signed)
+    }
+    var hits: [CGPoint] = []
+    var stacks = 0
+    func verify(
+      _ stack: Stack, at rect: CGRect? = nil, after: Stack? = nil, noScreen: Bool = false,
+      owner: Identity? = nil, missingOwner: Bool = false, reject: Int? = nil,
+      inspect: (CGPoint) throws -> Void = { _ in }
+    ) throws {
+      hits.removeAll()
+      stacks = 0
+      try Surface.checkStack(
+        {
+          stacks += 1
+          return stacks == 1 ? stack : (after ?? stack)
+        }, rect: rect ?? target, pid: 41, windowID: 7, ignoring: [22],
+        display: noScreen ? nil : display,
+        identity: { _ in missingOwner ? nil : owner ?? identity() },
+        verifyHit: { point in
+          if hits.count == reject { throw Problem("synthetic AX refusal") }
+          try inspect(point)
+          hits.append(point)
+        })
+    }
+    try verify(expected)
+    check(hits.count == 5 && Set(hits).count == 5, "five distinct samples")
+    check(hits.first == CGPoint(x: target.midX, y: target.midY), "center is mandatory")
+    check(hits.allSatisfy(target.contains) && stacks == 2, "interior samples then fresh stack")
+    let pointer = CGRect(origin: target.origin, size: Surface.pointerSize)
+    try verify([info(22, getpid(), pointer), dock, window, panel])
+    check(hits.count == 5, "actual local pointer and lower overlays do not mask the target")
+
+    // Mirror the title in Tests/Surface/Surface.swift with synthetic pixels
+    // and the AXStaticText shape of a non-editable NSTextField. No AXValue
+    // text read is needed when the title, description and placeholder are nil.
+    let heading = "桌面操作练习"
+    let bitmap = image([(heading, 105, 45)], scale: 2)
+    let recognized = try OCRWords.find(heading, in: bitmap, frame: frame)
+    let original = "window" as NSString
+    var missing = AXError.attributeUnsupported
+    let absent = AXValueCreate(.axError, &missing)!
+    try verify(expected, at: recognized) { point in
+      guard recognized.contains(point) else { throw Problem("outside label") }
+      try WindowText.checkFields(
+        [
+          "AXStaticText" as NSString, absent, absent, NSNull(), absent, absent, original, original,
+          absent,
+        ],
+        window: original, hitWindow: false)
+    }
+    check(hits.count == 5 && abs(recognized.midX - frame.minX - 105) < 5, "fixture heading located")
+    for index in 0..<5 {
+      try blocked("any failed AX hit rejects the whole result", contains: "synthetic") {
+        try verify(expected, reject: index)
+      }
+      check(hits.count == index, "stop on the first unsafe sample")
+    }
+    for spoof in [
+      identity(pid: 81), identity(bundle: "com.example.dock"), identity(signed: false),
+      identity(file: "/Applications/Dock.app"), identity(binary: executable + ".copy"),
+      identity(file: path + "/../Dock.app"),
+    ] {
+      try blocked("spoofed Dock identity") { try verify(expected, owner: spoof) }
+      check(hits.isEmpty, "never probe untrusted overlays")
+    }
+    try blocked("Dock process vanished") { try verify(expected, missingOwner: true) }
+    try blocked("no display identity") { try verify(expected, noScreen: true) }
+    var unknownLayer = dock
+    unknownLayer.removeValue(forKey: kCGWindowLayer as String)
+    var unknownAlpha = dock
+    unknownAlpha.removeValue(forKey: kCGWindowAlpha as String)
+    for cover in [
+      info(6, 82, bounds, layer: level + 1), info(6, 82, bounds, layer: level - 1),
+      info(6, 82, bounds, layer: level, alpha: 0.999),
+      info(6, 82, bounds.offsetBy(dx: 0.5, dy: 0), layer: level),
+      info(6, 82, bounds.insetBy(dx: 1, dy: 1), layer: level),
+      info(6, 82, target, layer: level), info(6, 99, bounds, layer: level),
+      info(22, 99, pointer), info(22, getpid(), target), unknownLayer, unknownAlpha,
+    ] {
+      try blocked("only the exact Dock level, display, opacity and PID qualify") {
+        try verify([cover, window])
+      }
+    }
+    for obstacle in [
+      panel, info(9, 82, tiny, layer: level), info(10, 41, target),
+      info(11, 51, tiny, alpha: 0.001), info(12, 82, bounds, layer: level),
+      info(13, 41, target, alpha: 0),
+    ] {
+      for stack in [[obstacle, dock, window], [dock, obstacle, window]] {
+        try blocked("second overlay above or below the Dock surface") { try verify(stack) }
+      }
+    }
+    for changed in [
+      [panel, dock, window], [window], [info(15, 82, bounds, layer: level), window],
+      [dock, info(7, 99, bounds)], [dock, info(7, 41, tiny)],
+      [dock, info(7, 41, bounds, alpha: 0)],
+    ] {
+      try blocked("stack changed during AX verification") { try verify(expected, after: changed) }
+      check(hits.count == 5, "second stack check is after the five hits")
+    }
+    for rect in [
+      CGRect(x: -1320, y: 180, width: 80, height: 20),
+      CGRect(x: -200, y: 180, width: 80, height: 20),
+      CGRect(x: -1100, y: 430, width: 80, height: 20),
+      CGRect(x: -1100, y: -291, width: 80, height: 20),
+    ] {
+      try blocked("target extends into Dock or menu bar safety margin") {
+        try verify(expected, at: rect)
+      }
+    }
+  }
+
+  private func securityFields() throws {
+    let window = "fixture" as NSString
+    let other = "other" as NSString
+    let fields: [AnyObject] = [
+      "AXStaticText" as NSString, NSNull(), NSNumber(value: false), "保存文稿" as NSString,
+      NSNull(), NSNull(), window, window, NSNumber(value: false),
+    ]
+    try WindowText.checkFields(fields, window: window, hitWindow: false)
+    var direct = fields
+    direct[0] = "AXWindow" as NSString
+    direct[6] = NSNull()
+    direct[7] = NSNull()
+    try WindowText.checkFields(direct, window: window, hitWindow: true)
+    check(true, "actual window and child of the same window")
+    for (index, value) in [
+      (0, "AXSecureTextField" as NSString), (1, "AXSecureTextField" as NSString),
+      (2, NSNumber(value: true)), (3, "密码" as NSString), (4, "OTP" as NSString),
+      (5, "token" as NSString), (6, other), (6, NSNull()), (7, other),
+      (8, NSNumber(value: true)), (0, "AXSheet" as NSString), (1, "AXSystemDialog" as NSString),
+      (1, "AXCloseButton" as NSString), (0, "AXWindow" as NSString),
+    ] as [(Int, AnyObject)] {
+      var modified = fields
+      modified[index] = value
+      try blocked("private, modal or wrong-window hit") {
+        try WindowText.checkFields(modified, window: window, hitWindow: false)
+      }
+    }
+    for index in fields.indices {
+      var failure = AXError.cannotComplete
+      var modified = fields
+      modified[index] = AXValueCreate(.axError, &failure)!
+      try blocked("an unreadable field still stops", contains: "无法核实") {
+        try WindowText.checkFields(modified, window: window, hitWindow: false) {
+          fatalError("a timeout must not be retried")
+        }
+      }
+    }
+    var failure = AXError.failure
+    let failed = AXValueCreate(.axError, &failure)!
+    var recoverable = fields
+    recoverable[1] = failed
+    let focus = Array(recoverable.prefix(6))
+    for subrole in ["AXDialog", "AXSecureTextField", "AXSheet"] {
+      try blocked("unsafe focused subrole after retry") {
+        try WindowText.checkFields(focus, window: nil, hitWindow: false) { subrole as NSString }
+      }
+    }
+    for answer in [NSNull(), "AXText" as NSString] as [AnyObject] {
+      var retries = 0
+      try WindowText.checkFields(recoverable, window: window, hitWindow: false) {
+        retries += 1
+        return answer
+      }
+      check(retries == 1, "only a proven single subrole response recovers")
+    }
+    for answer in [nil, failed, "AXSecureTextField" as NSString, "AXDialog" as NSString]
+      as [AnyObject?]
+    {
+      try blocked("unknown or protected standalone subrole") {
+        try WindowText.checkFields(recoverable, window: window, hitWindow: false) { answer }
+      }
+    }
+    for other in [0, 2, 3, 4, 5, 6, 7, 8] {
+      var modified = recoverable
+      modified[other] = failed
+      try blocked("a second unreadable field cannot be dropped") {
+        try WindowText.checkFields(modified, window: window, hitWindow: false) {
+          fatalError("do not retry a non-isolated subrole error")
+        }
+      }
+    }
+  }
+
   func run() throws {
     try labels()
     try surfaces()
+    try dockCover()
+    try securityFields()
     try recognition()
     print("PASS \(total) window text checks using in-memory synthetic data only")
   }

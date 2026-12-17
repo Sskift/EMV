@@ -21,6 +21,9 @@ struct Scene {
   var scannedTitle: String? = nil
   var scanComplete = false
   var scanIssue: ScanIssue?
+  // Local-only records. Never include an AX object or control value in a
+  // message to a service. A non-empty set denotes the *only* missing fields.
+  var missingSubroles: Set<AXUIElement> = []
   var numberedSelection: Int? = nil
   var blockingSheet = false
   var directChildren: [AXUIElement]? = nil
@@ -53,6 +56,7 @@ struct Scene {
     scope.numberedSelection = nil
     scope.scanComplete = false
     scope.scanIssue = nil
+    scope.missingSubroles = []
     if let frame { scope.rect = frame }
     return scope
   }
@@ -119,7 +123,7 @@ enum Desktop {
   }
   // Multiple-attribute reads can succeed while individual fields time out.
   // Unsupported and genuinely absent optional fields are normal on macOS.
-  private static func attributeError(_ value: AnyObject) -> AXError? {
+  static func attributeError(_ value: AnyObject) -> AXError? {
     guard CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError
     else { return nil }
     var error = AXError.success
@@ -134,6 +138,17 @@ enum Desktop {
   private static func fieldLocal(_ value: AnyObject) -> Bool {
     guard let error = attributeError(value) else { return true }
     return error == .cannotComplete || error == .failure
+  }
+  // Some controls fail a batch lookup for AXSubrole, but answer the
+  // individual query. An explicit "not supported" or "no value" is different
+  // from a timeout. Do not turn an unknown result into an absent subrole.
+  static func exactSubrole(_ node: AXUIElement) -> AnyObject? {
+    var value: CFTypeRef?
+    switch AXUIElementCopyAttributeValue(node, "AXSubrole" as CFString, &value) {
+    case .success: return value as? NSString
+    case .attributeUnsupported, .noValue, .notImplemented: return NSNull()
+    default: return nil
+    }
   }
   // nil means an unreadable higher-priority label; "" means no label.
   // Once a non-empty name is known, lower-priority fields cannot change it.
@@ -329,6 +344,7 @@ enum Desktop {
     scene.scannedTitle = nil
     scene.scanComplete = false
     scene.scanIssue = nil
+    scene.missingSubroles = []
     scene.blockingSheet = false
     scene.directChildren = nil
     scene.uncheckedChildren = []
@@ -359,6 +375,9 @@ enum Desktop {
     let maxTargets = tokens == nil ? 160 : 2
     var queue = [w]
     var i = 0
+    var gaps = Set<AXUIElement>()
+    var subroleOnly = true
+    var retries = 0
     var seen = Set<AXUIElement>()
     while i < queue.count && i < maxNodes && scene.targets.count < maxTargets
       && (i == 0 || Latency.now() - start < budget)
@@ -368,11 +387,15 @@ enum Desktop {
       i += 1
       guard seen.insert(node).inserted else { continue }
       AXUIElementSetMessagingTimeout(node, 0.045)
-      guard let a = attributes(node, fields), let role = a[0] as? String else {
+      guard var a = attributes(node, fields), let role = a[0] as? String else {
         failure?("missing_role_or_batch")
         scene.scanIssue = .structure
         if i == 1 { scene.window = nil }
         continue
+      }
+      if attributeError(a[1]) == .failure, retries < 3, Latency.now() - start < budget {
+        retries += 1
+        if let subrole = exactSubrole(node) { a[1] = subrole }
       }
       if i == 1 {
         guard !failed(a[2]) else {
@@ -401,6 +424,11 @@ enum Desktop {
       }
       let hasErrors = a.contains(where: failed)
       if hasErrors {
+        if failed(a[1]), fieldLocal(a[1]), !a.dropFirst(2).contains(where: failed) {
+          gaps.insert(node)
+        } else {
+          subroleOnly = false
+        }
         if let failure {
           for index in a.indices where failed(a[index]) { failure(fields[index]) }
         }
@@ -463,20 +491,85 @@ enum Desktop {
     if i < queue.count && scene.scanIssue == nil && !scene.blockingSheet {
       scene.scanIssue = .budget
     }
+    if subroleOnly, !gaps.isEmpty, gaps.count <= 4, i == queue.count,
+      scene.scanIssue == .attributes, !scene.blockingSheet, !Task.isCancelled
+    {
+      scene.missingSubroles = gaps
+    }
     scene.scanComplete = scene.scanIssue == nil && !scene.blockingSheet && !Task.isCancelled
     scene.captured = Latency.now()
     scene.cost = scene.captured - start
     return scene
   }
 
-  private static func verifySelection(_ node: AXUIElement, target: Target, scene: Scene) throws {
+  /// Calculator can fail to return subroles outside the keypad even when all
+  /// keys are readable. Only the original system application and a complete,
+  /// live keypad qualify for a narrower uniqueness check. A partial keypad
+  /// cannot certify itself just because the requested label was present.
+  private static func verifiedKeypad(
+    _ node: AXUIElement, target: Target, scene: Scene
+  ) -> Bool {
+    let start = Latency.now()
+    guard LocalizedButton.isKeypadButton(target, bundle: scene.bundle),
+      !scene.missingSubroles.isEmpty, !IsSecureEventInputEnabled(),
+      let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated,
+      app.processIdentifier == scene.pid, app.bundleIdentifier == scene.bundle,
+      app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path
+        == "/System/Applications/Calculator.app",
+      let parent = element(node, "AXParent")
+    else { return false }
+    AXUIElementSetMessagingTimeout(parent, 0.045)
+    guard let keys = read(parent, "AXChildren") as? [AXUIElement],
+      (10...48).contains(keys.count), Set(keys).count == keys.count, keys.contains(node),
+      scene.missingSubroles.isDisjoint(with: keys)
+    else { return false }
+    let aliases = LocalizedButton.verificationTokens(for: target, bundle: scene.bundle)
+    let digits = Set((0...9).map(String.init))
+    var found = Set<String>()
+    var selected = false
+    for key in keys {
+      guard !Task.isCancelled, Latency.now() - start < 100 else { return false }
+      AXUIElementSetMessagingTimeout(key, 0.045)
+      guard
+        let values = attributes(
+          key, ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXModal", "AXProtectedContent"]),
+        !values.contains(where: failed), let role = values[0] as? String,
+        !blocking(role, values[1] as? String), !isCloseButton(role, values[1] as? String),
+        values[1] as? String != "AXSecureTextField",
+        values[4] as? Bool != true, values[5] as? Bool != true
+      else { return false }
+      // The expression area is not a key. Its value must never be read.
+      if role == "AXScrollArea", read(key, "AXIdentifier") as? String == "StandardInputView" {
+        continue
+      }
+      guard role == "AXButton",
+        let name = controlName(values, order: [2, 3], checkErrors: true), !name.isEmpty
+      else { return false }
+      if digits.contains(name) {
+        guard found.insert(name).inserted else { return false }
+      }
+      if aliases.contains(Router.token(name)) {
+        guard !selected, CFEqual(node, key), name == target.name else { return false }
+        selected = true
+      }
+    }
+    guard selected, found == digits, !Task.isCancelled,
+      read(parent, "AXChildren") as? [AXUIElement] == keys
+    else { return false }
+    return true
+  }
+
+  private enum Selection { case original, keypad }
+  private static func verifySelection(_ node: AXUIElement, target: Target, scene: Scene) throws
+    -> Selection
+  {
     if let number = scene.numberedSelection {
       guard number == target.id, let original = scene.refs[number], CFEqual(original, node) else {
         throw Problem("编号与目标不一致，请重新显示编号。")
       }
-      return
+      return .original
     }
-    guard !scene.scanComplete else { return }
+    guard !scene.scanComplete else { return .original }
     try scene.checked()
     let tokens = LocalizedButton.verificationTokens(for: target, bundle: scene.bundle)
     let fresh = collect(scene, budget: 240, matching: tokens)
@@ -493,6 +586,11 @@ enum Desktop {
         let item = fresh.targets.first, item.name == target.name, item.role == target.role,
         item.frame == target.frame
       {
+        if !fresh.missingSubroles.isEmpty, fresh.missingSubroles == scene.missingSubroles,
+          LocalizedButton.isKeypadButton(target, bundle: scene.bundle)
+        {
+          return .keypad
+        }
         candidate = .unverifiedControl
       } else {
         candidate = nil
@@ -502,6 +600,7 @@ enum Desktop {
     guard let expected = scene.window, let current = fresh.window, CFEqual(current, expected),
       scene.scannedTitle == fresh.scannedTitle, let match = fresh.refs[1], CFEqual(match, node)
     else { throw Problem("目标窗口或控件已变化，请重新指定。") }
+    return .original
   }
 
   // Read binary selection state only. Never request text-field values.
@@ -560,7 +659,7 @@ enum Desktop {
   // object may still return its original name, frame and window. Walk only
   // the hit's live ancestry, checking both directions of each edge up to a
   // direct child that verifyWindow will confirm is still in the window.
-  private static func numberedAnchor(
+  private static func liveAnchor(
     _ node: AXUIElement, hit: AXUIElement, scene: Scene
   ) throws -> AXUIElement {
     let stale = Problem("编号控件被遮挡、已替换或无法核实，请重新显示编号。")
@@ -619,16 +718,17 @@ enum Desktop {
   // Read identity and geometry together after potentially blocking action
   // discovery or hit-testing. Window closes have their own confirmation path.
   private static func verifyControl(
-    _ node: AXUIElement, target: Target, scene: Scene, physical: Bool = false
+    _ node: AXUIElement, target: Target, scene: Scene, physical: Bool = false, keypad: Bool = false
   ) throws {
     try Task.checkCancellation()
     var anchor = node
-    if scene.numberedSelection != nil {
+    let recheckHit = scene.numberedSelection != nil || keypad
+    if recheckHit {
       guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
         NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid,
         let found = hit(at: target.center), !physical || CFEqual(found, node)
       else { throw Problem("无法核实编号控件的位置，请重新显示编号。") }
-      anchor = try numberedAnchor(node, hit: found, scene: scene)
+      anchor = try liveAnchor(node, hit: found, scene: scene)
     } else if physical {
       guard let found = hit(at: target.center), CFEqual(found, node) else {
         throw Problem("控件被遮挡或不可点击")
@@ -639,7 +739,7 @@ enum Desktop {
       "AXPosition", "AXSize", "AXRole", "AXSubrole", "AXEnabled", "AXTitle", "AXDescription",
       "AXPlaceholderValue", "AXHelp", "AXWindow", "AXProtectedContent", "AXTopLevelUIElement",
     ]
-    if scene.numberedSelection != nil { check.append("AXModal") }
+    if recheckHit { check.append("AXModal") }
     guard let a = attributes(node, check), let role = a[2] as? String
     else { throw Problem("无法核对控件状态，操作取消") }
     let hasErrors = a.contains(where: failed)
@@ -661,7 +761,7 @@ enum Desktop {
       role == target.role, a[10] as? Bool != true,
       controlName(a, order: [5, 6, 7, 8], checkErrors: hasErrors) == target.name
     else { throw Problem("控件已变化，请重试") }
-    if scene.numberedSelection != nil {
+    if recheckHit {
       guard a[12] as? Bool != true, !blocking(role, a[3] as? String),
         abs(f.width - target.frame.width) < 3, abs(f.height - target.frame.height) < 3
       else { throw Problem("编号控件已变化，请重新显示编号。") }
@@ -671,14 +771,14 @@ enum Desktop {
       throw Problem("选项状态已发生变化，已停止。")
     }
     try scene.checked(forControl: anchor)
-    if scene.numberedSelection != nil && IsSecureEventInputEnabled() {
-      throw Problem("安全输入期间不能点击编号控件。")
+    if recheckHit && IsSecureEventInputEnabled() {
+      throw Problem("安全输入期间不能点击控件。")
     }
   }
 
   static func press(_ node: AXUIElement, target: Target, scene: Scene) throws -> Delivery {
     try Task.checkCancellation()
-    try verifySelection(node, target: target, scene: scene)
+    let selection = try verifySelection(node, target: target, scene: scene)
     AXUIElementSetMessagingTimeout(node, 0.10)
     if editable.contains(target.role) {
       try verifyControl(node, target: target, scene: scene)
@@ -692,7 +792,11 @@ enum Desktop {
       let actions = names as? [String]
     else { throw Problem("无法确认控件动作，未发送输入") }
     if actions.contains("AXPress") {
-      try verifyControl(node, target: target, scene: scene)
+      if selection == .keypad, !verifiedKeypad(node, target: target, scene: scene) {
+        throw Problem(
+          "控件列表不完整（控件属性读取失败），请核对编号后再试。", reason: .unverifiedControl)
+      }
+      try verifyControl(node, target: target, scene: scene, keypad: selection == .keypad)
       AXUIElementSetMessagingTimeout(node, 0.6)
       try Task.checkCancellation()
       let sent = Latency.now()
@@ -701,6 +805,7 @@ enum Desktop {
       }
       return Delivery("AXPress", at: sent)
     }
+    guard selection != .keypad else { throw Problem("计算器按键不支持安全按下，未点击。") }
     // Only post a physical click after hit-testing the *same* live element.
     let p = target.center
     try verifyControl(node, target: target, scene: scene, physical: true)

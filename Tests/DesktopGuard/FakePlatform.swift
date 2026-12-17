@@ -55,6 +55,10 @@ final class Fixture {
   // An AXValue carrying a per-field error, rather than a transport failure.
   let errorField = NSValue(point: CGPoint(x: -1234, y: -99))
   var fieldError = AXError.cannotComplete
+  var subroleRead: ((AXUIElement) -> (AXError, AnyObject?))?
+  var frontBundle = "fixture"
+  var frontLocation: URL?
+  var ended = false
   var hit: AXUIElement?
   var hitPoints = [CGPoint]()
   var front = true
@@ -97,7 +101,9 @@ final class Fixture {
 struct NSRunningApplication {
   let processIdentifier = Fixture.pid
   let localizedName: String? = "Editor"
-  let bundleIdentifier: String? = "fixture"
+  var bundleIdentifier: String? { Fixture.current.frontBundle }
+  var bundleURL: URL? { Fixture.current.frontLocation }
+  var isTerminated: Bool { Fixture.current.ended }
 }
 
 enum NSWorkspace {
@@ -149,6 +155,11 @@ func AXValueGetValue(_ v: AXValue, _ type: AXValueType, _ size: inout CGSize) ->
 func AXUIElementCopyAttributeValue(
   _ node: AXUIElement, _ key: CFString, _ output: inout CFTypeRef?
 ) -> AXError {
+  if key as String == "AXSubrole", let read = Fixture.current.subroleRead {
+    let (status, value) = read(node)
+    output = value
+    return status
+  }
   output = node[key as String]
   return output == nil ? .attributeUnsupported : .success
 }

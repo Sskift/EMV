@@ -56,6 +56,13 @@ public enum LocalizedButton {
     return tokens
   }
 
+  /// True only for arithmetic keys and the ten digits, never for window,
+  /// history, unit-conversion, sidebar, or confirmation controls.
+  public static func isKeypadButton(_ target: Target, bundle: String) -> Bool {
+    bundle == calculator && target.role == "AXButton" && !target.token.isEmpty
+      && keypadGroups[target.token] != nil
+  }
+
   /// Only the host knows the application's identity. Never infer the bundle
   /// from a spoken name, a document title or a web page.
   static func isKeypadRequest(_ label: String, bundle: String) -> Bool {

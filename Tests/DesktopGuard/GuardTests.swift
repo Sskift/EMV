@@ -677,6 +677,114 @@ private final class Checks {
     }
   }
 
+  func partialKeypad() throws {
+    let bundle = "com.apple.calculator"
+    let location = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+    func sample() -> (Fixture, AXUIElement, [AXUIElement], AXUIElement, AXUIElement) {
+      let f = Fixture.reset()
+      f.frontBundle = bundle
+      f.frontLocation = location
+      f.root["AXFocusedUIElement"] = f.b
+      let toolbar = AXUIElement("tools", role: "AXToolbar")
+      let side = AXUIElement("Show Sidebar", role: "AXButton")
+      let mode = AXUIElement("Mode", role: "AXButton")
+      side["AXSubrole"] = f.errorField
+      mode["AXSubrole"] = f.errorField
+      toolbar["AXChildren"] = [side, mode] as NSArray
+      let pad = AXUIElement("CalculatorKeypadView", role: "AXGroup")
+      let input = AXUIElement("", role: "AXScrollArea")
+      input["AXIdentifier"] = "StandardInputView" as NSString
+      let keys = ((0...9).map(String.init) + ["Add", "Equals", "Delete", "Clear"]).map { name in
+        let key = AXUIElement(name, role: "AXButton")
+        key["AXWindow"] = f.b
+        return key
+      }
+      pad["AXChildren"] = ([input] + keys) as NSArray
+      f.b["AXChildren"] = [pad, toolbar] as NSArray
+      f.hit = keys[11]
+      return (f, pad, keys, side, mode)
+    }
+    func scan() -> Scene {
+      var context = Fixture.current.scene
+      context.bundle = bundle
+      return Desktop.scan(context)
+    }
+    func select(_ scene: Scene, _ key: String = "Equals") throws -> Delivery {
+      guard let id = scene.targets.first(where: { $0.name == key })?.id else {
+        throw Problem("Missing key")
+      }
+      return try Desktop.execute(.click(id), scene, point: .zero)
+    }
+    // Replay the hardware trace shape. The two failed subroles are
+    // deliberately outside the keypad in this simulation.
+    for status in [AXError.cannotComplete, .failure] {
+      let (f, _, keys, _, _) = sample()
+      f.fieldError = status
+      let form = "点击数字八，然后点击加号，再点击数字六，再点击等号"
+      let initial = scan()
+      guard let plan = try ExplicitSequence.parse(form, bundle: bundle, in: initial.targets)
+      else { fatalError("keypad plan expected") }
+      for (step, index) in [8, 10, 6, 11].enumerated() {
+        f.hit = keys[index]
+        let s = scan()
+        check(!s.scanComplete && s.missingSubroles.count == 2, "external gaps retained")
+        guard let action = try plan.action(at: step, in: s.targets, checked: [:])
+        else { fatalError("expected a keypad action") }
+        let sent = try Desktop.execute(action, s, point: .zero)
+        check(sent.route == "AXPress", "press only")
+      }
+      check(
+        f.events == ["AXPress:8", "AXPress:Add", "AXPress:6", "AXPress:Equals"],
+        "four actual mock events")
+      check(f.hitPoints.count == 4, "every partial keypad step is hit tested")
+    }
+    for index in 0..<22 {
+      let (f, pad, keys, side, _) = sample()
+      if index == 0 { f.frontLocation = URL(fileURLWithPath: "/Applications/Calculator.app") }
+      if index == 1 { f.frontBundle = "other" }
+      if index == 2 { f.ended = true }
+      if index == 3 { keys[3]["AXSubrole"] = f.errorField }
+      if index == 4 { keys[3]["AXTitle"] = "9" as NSString }
+      if index == 5 { keys[11].actions = [] }
+      if index == 6 { f.hit = keys[4] }
+      if index == 7 { f.hit = nil }
+      if index == 8 { f.fieldError = .apiDisabled }
+      if index == 9 { f.fieldError = .invalidUIElement }
+      if index == 10 { f.fieldError = .illegalArgument }
+      if index == 11 { keys[3]["AXHelp"] = f.errorField }
+      if index == 12 { side["AXTitle"] = f.errorField }
+      if index == 13 { f.secure = true }
+      if index == 14 { pad["AXChildren"] = Array(keys.dropFirst()) as NSArray }
+      if index == 15 { f.hit = keys[13] }
+      let s = scan()
+      switch index {
+      case 16: f.inspectActions = { keys[9]["AXTitle"] = "等于号" as NSString }
+      case 17: f.inspectActions = { keys[9]["AXProtectedContent"] = kCFBooleanTrue }
+      case 18: f.inspectActions = { keys[9]["AXModal"] = kCFBooleanTrue }
+      case 19: f.inspectActions = { pad["AXChildren"] = Array(keys.dropFirst()) as NSArray }
+      case 20: f.inspectActions = { f.hit = keys[9] }
+      case 21: f.inspectHit = { f.front = false }
+      default: break
+      }
+      try blocked("partial keypad rejected \(index)") {
+        try select(s, index == 15 ? "Clear" : "Equals")
+      }
+      f.inspectActions = nil
+      f.inspectHit = nil
+    }
+    for status in [AXError.noValue, .attributeUnsupported, .notImplemented, .success] {
+      let f = sample().0
+      f.fieldError = .failure
+      f.subroleRead = { _ in (status, status == .success ? "AXToolbarButton" as NSString : nil) }
+      let s = scan()
+      check(s.scanComplete && s.missingSubroles.isEmpty, "individual subrole read succeeded")
+    }
+    let fail = sample().0
+    fail.fieldError = .failure
+    fail.subroleRead = { _ in (.success, "AXDialog" as NSString) }
+    check(scan().blockingSheet, "the second read cannot discard a dialog")
+  }
+
   func calculatorMetadata() throws {
     let bundle = "com.apple.calculator"
     func keypad() -> (host: Fixture, group: AXUIElement, display: AXUIElement, equals: AXUIElement)
@@ -820,6 +928,7 @@ private enum GuardTests {
     try cases.truncation()
     try cases.numberedHitTesting()
     try cases.calculatorMetadata()
+    try cases.partialKeypad()
     try await cases.cancellation()
     print("PASS \(cases.count) desktop guard checks using simulated macOS interfaces only")
   }

@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import ScreenCaptureKit
+import Security
 import Vision
 import VoiceCore
 
@@ -67,8 +68,12 @@ enum WindowText {
         event.setIntegerValueField(.mouseEventClickState, value: 1)
         event.setIntegerValueField(.eventSourceUserData, value: Desktop.tag)
       }
+      // Approval and a second OCR match alone cannot establish that the
+      // text is still exposed. Check the live stack again just before post.
+      try await unobstructed(
+        live.rect, in: live.source.scene, windowID: live.windowID, titleHash: live.titleHash)
       try Task.checkCancellation()
-      guard !IsSecureEventInputEnabled(),
+      guard permitted, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
         NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
       else { throw Problem("即将点击时焦点或输入状态发生变化。") }
       let sent = Latency.now()
@@ -136,16 +141,10 @@ enum WindowText {
       throw Problem("窗口截图尺寸异常，已停止操作。")
     }
     let rect = try OCRWords.find(label, in: image, frame: frame)
-    // Ignore EMV's transparent, mouse-pass-through pointer only.
-    let transparent = await MainActor.run {
-      Set(
-        NSApp.windows.filter { $0.isVisible && $0.ignoresMouseEvents && $0.windowNumber > 0 }
-          .map { CGWindowID($0.windowNumber) })
-    }
-    try recheck(scene, frame: frame, titleHash: titleHash)
-    try unobstructed(rect, in: scene, windowID: window.windowID, ignoring: transparent)
-    try Task.checkCancellation()
     let pinned = Source(scene: scene.windowOnly(frame: frame))
+    try await unobstructed(
+      rect, in: pinned.scene, windowID: window.windowID, titleHash: titleHash)
+    try Task.checkCancellation()
     return Match(
       label: label, rect: rect, source: pinned, windowID: window.windowID, titleHash: titleHash)
   }
@@ -181,21 +180,67 @@ enum WindowText {
     return (frame, title?.hashValue)
   }
 
-  private static func rejectProtected(_ element: AXUIElement, pid: pid_t) throws {
+  private static func rejectProtected(
+    _ element: AXUIElement, pid: pid_t, window: AXUIElement? = nil
+  ) throws {
     var actual: pid_t = 0
     var raw: CFArray?
-    let names = [
+    var names = [
       "AXRole", "AXSubrole", "AXProtectedContent", "AXTitle", "AXPlaceholderValue", "AXDescription",
     ]
+    if window != nil { names += ["AXWindow", "AXTopLevelUIElement", "AXModal"] }
     AXUIElementSetMessagingTimeout(element, 0.10)
-    guard AXUIElementGetPid(element, &actual) == .success, actual == pid,
-      AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &raw) == .success,
-      let values = raw as? [AnyObject], values.count == names.count,
-      !values.contains(where: Desktop.failed),
-      let role = values[0] as? String, role != "AXSecureTextField",
-      values[1] as? String != "AXSecureTextField", values[2] as? Bool != true,
-      !values[3...].compactMap({ $0 as? String }).contains(where: OCRWords.sensitive)
+    guard AXUIElementGetPid(element, &actual) == .success, actual == pid else {
+      throw Problem("命中位置不属于目标应用，已停止操作。")
+    }
+    guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &raw) == .success,
+      let values = raw as? [AnyObject], values.count == names.count
+    else { throw Problem("无法读取控件安全属性，已停止操作。") }
+    try checkFields(values, window: window, hitWindow: window.map { CFEqual($0, element) } ?? false)
+    {
+      Desktop.exactSubrole(element)
+    }
+  }
+
+  // A timeout in a label is not proof that it is private, but it cannot
+  // safely be ignored either. Keep all three label checks fail-closed.
+  static func checkFields(
+    _ fields: [AnyObject], window: CFTypeRef?, hitWindow: Bool,
+    exactSubrole: () -> AnyObject? = { nil }
+  ) throws {
+    let unknown = Problem("无法核实控件安全属性或文字信息，已停止操作。")
+    guard fields.count == (window == nil ? 6 : 9), let role = fields[0] as? String,
+      !role.isEmpty, !fields.dropFirst(2).contains(where: Desktop.failed)
+    else { throw unknown }
+    // AppKit may reject the batched subrole but answer a standalone lookup.
+    // No retries for timeouts, revoked access, labels or protected content.
+    var subrole = fields[1]
+    if let error = Desktop.attributeError(subrole) {
+      guard error == .failure, let exact = exactSubrole(), exact is NSString || exact is NSNull
+      else { throw unknown }
+      subrole = exact
+    }
+    func absent(_ value: AnyObject) -> Bool {
+      value is NSNull
+        || (CFGetTypeID(value) == AXValueGetTypeID()
+          && AXValueGetType(value as! AXValue) == .axError)
+    }
+    guard subrole is NSString || absent(subrole), absent(fields[2]) || fields[2] is Bool,
+      fields[3...5].allSatisfy({ $0 is NSString || absent($0) })
+    else { throw unknown }
+    guard role != "AXSecureTextField",
+      subrole as? String != "AXSecureTextField", fields[2] as? Bool != true,
+      !fields[3...5].compactMap({ $0 as? String }).contains(where: OCRWords.sensitive)
     else { throw Problem("目标可能属于安全输入或私密内容，已停止操作。") }
+    let blocked = ["AXSheet", "AXDialog", "AXSystemDialog", "AXCloseButton"]
+    guard !blocked.contains(role), !blocked.contains(subrole as? String ?? "")
+    else { throw Problem("焦点或目标是对话框或关闭按钮，已停止操作。") }
+    guard let window else { return }
+    guard absent(fields[8]) || fields[8] as? Bool == false,
+      hitWindow == (role == "AXWindow"),
+      CFEqual(fields[6], window) || (hitWindow && absent(fields[6])),
+      CFEqual(fields[7], window) || absent(fields[7])
+    else { throw Problem("命中目标已不在原窗口或出现了对话框，已停止操作。") }
   }
 
   struct Surface {
@@ -218,62 +263,187 @@ enum WindowText {
       return index
     }
 
-    static func checkStack(
-      _ all: [[String: Any]], rect: CGRect, pid: pid_t, windowID: CGWindowID,
-      ignoring: Set<CGWindowID>
-    ) throws {
-      for info in all {
-        guard let id = info[kCGWindowNumber as String] as? CGWindowID else {
-          throw Problem("无法核对上层窗口，已停止操作。")
-        }
-        if id == windowID {
-          guard info[kCGWindowOwnerPID as String] as? pid_t == pid else {
-            throw Problem("目标窗口所属的应用已变化。")
-          }
-          return
-        }
-        if ignoring.contains(id) || (info[kCGWindowAlpha as String] as? Double ?? 1) <= 0.01 {
-          continue
-        }
-        guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
-          let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-          !frame.intersects(rect)
-        else { throw Problem("文字被其他窗口遮挡，请移开遮挡后重试。") }
+    struct Display {
+      let bounds: CGRect
+      let work: CGRect
+
+      // Convert the visible frame relative to its own display. Secondary
+      // displays may have negative origins in either coordinate system.
+      init?(bounds: CGRect, screen: CGRect, visible: CGRect) {
+        guard !bounds.isEmpty, bounds.size == screen.size, screen.contains(visible),
+          !visible.isEmpty
+        else { return nil }
+        self.bounds = bounds
+        work = CGRect(
+          x: bounds.minX + (visible.minX - screen.minX),
+          y: bounds.minY + (screen.maxY - visible.maxY),
+          width: visible.width, height: visible.height)
       }
-      throw Problem("目标窗口已不在屏幕上，已停止操作。")
+
+      func interior(_ rect: CGRect) -> Bool {
+        // The visible frame excludes a fixed Dock. Auto-hide may reclaim
+        // that strip, so also stay away from all three possible Dock edges.
+        work.width > 48 && work.height > 48 && work.insetBy(dx: 24, dy: 24).contains(rect)
+          && rect.minX > bounds.minX + 128 && rect.maxX < bounds.maxX - 128
+          && rect.maxY < bounds.maxY - 128
+      }
+    }
+
+    struct DockIdentity {
+      let pid: pid_t
+      let bundle: String
+      let path: String
+      let executable: String
+      let appleSigned: Bool
+
+      func authentic(owner: pid_t) -> Bool {
+        let system = "/System/Library/CoreServices/Dock.app"
+        return pid > 1 && pid == owner && bundle == "com.apple.dock" && path == system
+          && executable == system + "/Contents/MacOS/Dock" && appleSigned
+      }
+    }
+
+    private struct Cover: Equatable {
+      let id: CGWindowID
+      let owner: pid_t
+    }
+
+    // Overlay.swift constructs one pass-through cursor panel of this size.
+    // Captions, number panels and previous-target markers are not cursors.
+    static let pointerSize = CGSize(width: 96, height: 96)
+
+    static func checkStack(
+      _ read: () throws -> [[String: Any]], rect: CGRect, pid: pid_t, windowID: CGWindowID,
+      ignoring: Set<CGWindowID>, display: Display?, identity: (pid_t) -> DockIdentity?,
+      verifyHit: (CGPoint) throws -> Void
+    ) throws {
+      let blocked = Problem("文字被其他窗口遮挡，请移开遮挡后重试。")
+      // Geometry only identifies a *candidate*. It never proves that this
+      // is the system Dock or that the requested text is accessible.
+      func cover() throws -> Cover? {
+        var candidate: Cover?
+        var transparent = false
+        for info in try read() {
+          guard let id = info[kCGWindowNumber as String] as? CGWindowID, id != 0,
+            let owner = info[kCGWindowOwnerPID as String] as? pid_t,
+            let bounds = info[kCGWindowBounds as String] as? [String: Any],
+            let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+            frame.origin.x.isFinite, frame.origin.y.isFinite,
+            frame.width.isFinite, frame.height.isFinite, frame.size.width >= 0,
+            frame.size.height >= 0
+          else { throw Problem("无法核对上层窗口，已停止操作。") }
+          let layer = info[kCGWindowLayer as String] as? Int
+          let alpha = info[kCGWindowAlpha as String] as? Double
+          if id == windowID {
+            guard owner == pid, layer == 0, let alpha, alpha > 0, alpha <= 1, frame.contains(rect)
+            else { throw Problem("目标窗口所属的应用或可见范围已变化。") }
+            if candidate != nil && transparent { throw blocked }
+            return candidate
+          }
+          if owner == getpid() && ignoring.contains(id) && frame.size == pointerSize { continue }
+          guard frame.intersects(rect) else { continue }
+          if alpha == 0 && owner == pid {
+            transparent = true
+            continue
+          }
+          guard candidate == nil, owner > 1, owner != pid, alpha == 1,
+            layer == Int(CGWindowLevelForKey(.dockWindow)), let display,
+            frame == display.bounds, display.interior(rect)
+          else { throw blocked }
+          candidate = Cover(id: id, owner: owner)
+        }
+        throw Problem("目标窗口已不在屏幕上，已停止操作。")
+      }
+      let candidate = try cover()
+      var points = [CGPoint(x: rect.midX, y: rect.midY)]
+      if let candidate {
+        guard identity(candidate.owner)?.authentic(owner: candidate.owner) == true
+        else { throw blocked }
+        let inside = rect.insetBy(dx: rect.width * 0.2, dy: rect.height * 0.2)
+        for x in [inside.minX, inside.maxX] {
+          for y in [inside.minY, inside.maxY] { points.append(CGPoint(x: x, y: y)) }
+        }
+      }
+      for point in points {
+        try Task.checkCancellation()
+        try verifyHit(point)
+      }
+      // A small overlay can appear during the AX round trips.
+      guard try cover() == candidate else { throw blocked }
     }
   }
 
+  private static func systemDock(_ pid: pid_t) -> Surface.DockIdentity? {
+    guard let app = NSRunningApplication(processIdentifier: pid),
+      let bundle = app.bundleIdentifier, bundle == "com.apple.dock",
+      let path = app.bundleURL, path.isFileURL, let executable = app.executableURL,
+      executable.isFileURL, app.isFinishedLaunching, !app.isTerminated
+    else { return nil }
+    // Verify the running code, not just its self-reported bundle identifier.
+    var code: SecCode?
+    var requirement: SecRequirement?
+    let attrs = [kSecGuestAttributePid as String: NSNumber(value: pid)]
+    let rule = "anchor apple and identifier \"com.apple.dock\""
+    guard SecCodeCopyGuestWithAttributes(nil, attrs as CFDictionary, [], &code) == errSecSuccess,
+      let code, SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
+      let requirement, SecCodeCheckValidity(code, [], requirement) == errSecSuccess,
+      !app.isTerminated, NSRunningApplication(processIdentifier: pid)?.isEqual(app) == true
+    else { return nil }
+    return Surface.DockIdentity(
+      pid: app.processIdentifier, bundle: bundle,
+      path: path.resolvingSymlinksInPath().standardizedFileURL.path,
+      executable: executable.resolvingSymlinksInPath().standardizedFileURL.path, appleSigned: true)
+  }
+
   private static func unobstructed(
-    _ rect: CGRect, in scene: Scene, windowID: CGWindowID, ignoring: Set<CGWindowID>
-  ) throws {
-    guard let window = scene.window,
-      let all = CGWindowListCopyWindowInfo(
-        [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-        as? [[String: Any]]
-    else { throw Problem("无法核对窗口是否被遮挡。") }
-    var displayID: CGDirectDisplayID = 0
-    var count: UInt32 = 0
+    _ rect: CGRect, in scene: Scene, windowID: CGWindowID, titleHash: Int?
+  ) async throws {
+    guard let window = scene.window else { throw Problem("无法核对目标窗口。") }
     let center = CGPoint(x: rect.midX, y: rect.midY)
-    guard CGGetDisplaysWithPoint(center, 1, &displayID, &count) == .success, count == 1
-    else { throw Problem("文字在屏幕可见范围以外。") }
-    try Surface.checkStack(all, rect: rect, pid: scene.pid, windowID: windowID, ignoring: ignoring)
-    var hit: AXUIElement?
-    var parent: CFTypeRef?
+    var ids = [CGDirectDisplayID](repeating: 0, count: 2)
+    var count: UInt32 = 0
+    guard CGGetDisplaysWithPoint(center, 2, &ids, &count) == .success, count == 1,
+      CGDisplayBounds(ids[0]).contains(rect)
+    else { throw Problem("文字超出单一屏幕的可见范围。") }
+    let displayID = ids[0]
+    let (ignoring, display) = await MainActor.run {
+      let transparent = Set(
+        NSApp.windows.filter {
+          $0 is NSPanel && $0.isVisible && $0.ignoresMouseEvents && !$0.isOpaque
+            && $0.level == .statusBar && $0.frame.size == Surface.pointerSize && $0.windowNumber > 0
+        }.map { CGWindowID($0.windowNumber) })
+      let screen = NSScreen.screens.first {
+        ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+          == displayID
+      }
+      let area = screen.flatMap {
+        Surface.Display(
+          bounds: CGDisplayBounds(displayID), screen: $0.frame, visible: $0.visibleFrame)
+      }
+      return (transparent, area)
+    }
     let system = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(system, 0.10)
-    guard
-      AXUIElementCopyElementAtPosition(system, Float(rect.midX), Float(rect.midY), &hit)
-        == .success,
-      let hit
-    else { throw Problem("无法核实文字位置，未发送点击。") }
-    try rejectProtected(hit, pid: scene.pid)
-    if !CFEqual(hit, window) {
-      guard AXUIElementCopyAttributeValue(hit, "AXWindow" as CFString, &parent) == .success,
-        let parent, CFEqual(parent, window)
-      else { throw Problem("命中目标已不在原窗口，已停止操作。") }
+    func stack() throws -> [[String: Any]] {
+      try recheck(scene, frame: scene.rect, titleHash: titleHash)
+      guard
+        let all = CGWindowListCopyWindowInfo(
+          [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+      else { throw Problem("无法核对窗口是否被遮挡。") }
+      return all
     }
-    try scene.checked()
+    try Surface.checkStack(
+      stack, rect: rect, pid: scene.pid, windowID: windowID, ignoring: ignoring, display: display,
+      identity: systemDock
+    ) { point in
+      var hit: AXUIElement?
+      guard !IsSecureEventInputEnabled(),
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid,
+        AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+        let hit
+      else { throw Problem("无法核实文字位置，未发送点击。") }
+      try rejectProtected(hit, pid: scene.pid, window: window)
+    }
   }
 }
 

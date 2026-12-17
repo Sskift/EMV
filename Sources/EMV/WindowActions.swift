@@ -11,9 +11,17 @@ enum WindowActions {
   struct Result: Sendable {
     let message: String
     let sent: Double?
+    // A close only counts here after a same-instance window-list readback.
     let completed: Int
     let total: Int
     var interrupted = false
+    var acceptedCloseRequests = 0
+    var observedTermination = false
+    // A separate neutral receipt. An observed exit is not a verified AX close.
+    var finishedByExit: Bool {
+      observedTermination && !interrupted && acceptedCloseRequests == total
+        && completed + 1 == total
+    }
     var success: Bool { !interrupted && completed == total }
   }
 
@@ -117,6 +125,18 @@ struct WindowOwner: Equatable {
     let normalized = name.folding(options: [.widthInsensitive, .caseInsensitive], locale: nil)
       .filter { !$0.isWhitespace }
     return normalized.hasSuffix(".app") ? String(normalized.dropLast(4)) : normalized
+  }
+
+  // Reject ambiguous successors even if a relaunch used a different PID or
+  // is still starting in the background. A name match is only a veto.
+  func couldReplace(pid: pid_t?, name: String?, bundle: String?, url: URL?) -> Bool {
+    if let pid, pid == self.pid { return true }
+    if let bundle, !bundle.isEmpty, self.bundle?.caseInsensitiveCompare(bundle) == .orderedSame {
+      return true
+    }
+    let labels = [self.name, self.url?.lastPathComponent].compactMap { $0 }.map(Self.key)
+    return [name, url?.lastPathComponent].compactMap { $0 }.map(Self.key)
+      .contains { !$0.isEmpty && labels.contains($0) }
   }
 
   static let aliases = [
@@ -302,6 +322,7 @@ protocol WindowDriver {
   var running: [WindowOwner] { get }
   var front: pid_t? { get }
   func isCurrent(_ owner: WindowOwner) -> Bool
+  func exitObservation(_ owner: WindowOwner) -> WindowExitObservation
   func installed(named: String) throws -> WindowOwner?
   func snapshot(_ owner: WindowOwner) throws -> WindowSnapshot<ID>
   func activate(_ owner: WindowOwner, markSent: () throws -> Void) async throws -> pid_t
@@ -309,6 +330,36 @@ protocol WindowDriver {
     _ kind: WindowOperation, to item: ManagedWindow<ID>, in owner: WindowOwner,
     markSent: () throws -> Void
   ) throws
+}
+
+enum WindowExitObservation {
+  case terminated, replacement, unavailable, permissionDenied
+}
+
+extension WindowDriver {
+  // An absent PID, failed AX query, or missing entry in running is insufficient.
+  func exitObservation(_ owner: WindowOwner) -> WindowExitObservation { .unavailable }
+
+  // Workspace lifecycle notifications can arrive just after the PID lookup
+  // fails. Give only missing evidence a brief grace period. Never wait out
+  // a conflicting process or an authorization failure, and never send again.
+  fileprivate func settleExit(_ owner: WindowOwner, within ms: Double) async throws
+    -> WindowExitObservation
+  {
+    let deadline = Latency.now() + min(ms, 72)
+    while true {
+      try Task.checkCancellation()
+      let status = exitObservation(owner)
+      guard status == .unavailable, !isCurrent(owner), Latency.now() + 24 <= deadline else {
+        return status
+      }
+      try await Task.sleep(nanoseconds: 24_000_000)
+    }
+  }
+}
+
+struct WindowInstanceLost: LocalizedError {
+  var errorDescription: String? { "无法确认原应用实例，未能核实操作结果。" }
 }
 
 /// The plan carries an immutable snapshot across the UI confirmation. Copies
@@ -435,6 +486,8 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
     if kind == .list { return .init(message: summary, sent: nil, completed: count, total: count) }
     var sent: Double?
     var completed = 0
+    var closeAttempts = 0
+    var accepted = 0
     var pending = Dictionary(uniqueKeysWithValues: before.items.map { ($0.id, $0.title) })
     // The user may have moved elsewhere while the plan was queued or AX
     // was reading. Only our own activation may move focus between native
@@ -454,6 +507,10 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
       let front = driver.front
       try verifySource(front)
       guard !needsFront || front == pid else { throw Problem("前台应用已切换，已停止操作。") }
+      if requiresConfirmation {
+        guard closeAttempts == accepted else { throw Problem("关闭请求已尝试发送，不会重复发送。") }
+        closeAttempts += 1
+      }
       if sent == nil { sent = Latency.now() }
     }
     do {
@@ -501,6 +558,12 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
           try Task.checkCancellation()
           do {
             try driver.send(kind, to: item, in: owner, markSent: markSent)
+            if requiresConfirmation {
+              // markSent timestamps the attempt. Only a successful AXPress
+              // return acknowledges dispatch, never the effect of the action.
+              guard closeAttempts == accepted + 1 else { throw Problem("未能核实关闭请求，已停止。") }
+              accepted += 1
+            }
           } catch is WindowRaisePending {
             // Some apps activate the requested document but do not
             // implement AXRaise. Only an actual focus readback can settle
@@ -514,11 +577,10 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
           let duration =
             kind == .fullscreen || item.fullscreen == true ? max(verifyMS, 1800) : verifyMS
           try await verify(within: duration) {
-            guard driver.isCurrent(owner) else {
-              throw Problem("应用已结束或进程已变化，无法核实结果。")
-            }
+            guard driver.isCurrent(owner) else { throw WindowInstanceLost() }
             let after = try driver.snapshot(owner)
             guard !after.modal else { throw Problem("应用正在等待确认，请手动处理对话框。") }
+            if requiresConfirmation && !driver.isCurrent(owner) { throw WindowInstanceLost() }
             if requiresConfirmation && after.find(item.id) == nil {
               changed = !after.matches(pending)
               return true
@@ -553,16 +615,44 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
       let message =
         kind == .activate
         ? "已激活 \(owner.name)。" : "已" + summary
-      return .init(message: message, sent: sent, completed: completed, total: count)
+      return .init(
+        message: message, sent: sent, completed: completed, total: count,
+        acceptedCloseRequests: accepted)
     } catch is CancellationError {
       throw CancellationError()
     } catch {
       guard let sent else { throw error }
-      let progress = requiresConfirmation ? "已核实关闭 \(completed)/\(count) 个窗口。" : ""
+      var progress = ""
+      var detail = error.localizedDescription
+      var exited = false
+      var lastWindow = false
+      if requiresConfirmation {
+        if accepted > completed {
+          progress = count == 1 ? "已发送关闭请求。" : "已发送 \(accepted)/\(count) 个关闭请求。"
+        }
+        if completed > 0 { progress += "已核实关闭 \(completed)/\(count) 个窗口。" }
+        if closeAttempts > accepted { progress += "本次已尝试发送关闭请求。" }
+        // Never reinterpret an AX error, a permission failure, or a timeout
+        // as an exit. Only the original application's lifecycle can prove it.
+        if error is WindowInstanceLost && accepted == completed + 1 && closeAttempts == accepted {
+          switch try await driver.settleExit(owner, within: verifyMS) {
+          case .terminated:
+            exited = true
+            // Closing one named window while others remain is not a last-window close.
+            lastWindow = pending.isEmpty && accepted == count
+            detail =
+              lastWindow
+              ? "原应用已退出，未能单独核实最后一个窗口是否关闭。"
+              : "原应用已退出，未能核实其余窗口的状态，已停止操作。"
+          case .replacement: detail = "检测到应用实例或进程已变化，未能核实原窗口状态。"
+          case .permissionDenied: detail = "辅助功能权限不可用，未能核实窗口状态。"
+          case .unavailable: break
+          }
+        }
+      }
       return .init(
-        message: progress + error.localizedDescription, sent: sent, completed: completed,
-        total: count,
-        interrupted: true)
+        message: progress + detail, sent: sent, completed: completed, total: count,
+        interrupted: !lastWindow, acceptedCloseRequests: accepted, observedTermination: exited)
     }
   }
 
@@ -625,6 +715,29 @@ private struct MacWindows: WindowDriver {
       app.processIdentifier == pid, let current = NSRunningApplication(processIdentifier: pid)
     else { return false }
     return app.isEqual(current)
+  }
+
+  func exitObservation(_ owner: WindowOwner) -> WindowExitObservation {
+    guard AXIsProcessTrusted() else { return .permissionDenied }
+    // isCurrent and send bound this retained instance to the original PID
+    // before AXPress. Use the stored PID even if the terminated app no longer
+    // publishes one.
+    guard let original = owner.instance, let pid = owner.pid, pid > 0 else { return .unavailable }
+    if let current = NSRunningApplication(processIdentifier: pid), !current.isEqual(original) {
+      return .replacement
+    }
+    // Do not limit this veto to regular/targetable apps. A newly launched
+    // instance may not yet have become a regular foreground app.
+    for live in NSWorkspace.shared.runningApplications
+    where !live.isTerminated && !live.isEqual(original) {
+      if owner.couldReplace(
+        pid: live.processIdentifier, name: live.localizedName, bundle: live.bundleIdentifier,
+        url: live.bundleURL)
+      {
+        return .replacement
+      }
+    }
+    return original.isTerminated ? .terminated : .unavailable
   }
 
   private func application(at url: URL) -> WindowOwner? {
@@ -753,7 +866,7 @@ private struct MacWindows: WindowDriver {
 
   func snapshot(_ owner: WindowOwner) throws -> WindowSnapshot<ID> {
     guard AXIsProcessTrusted() else { throw Problem("请先在系统设置中允许 EMV 使用辅助功能。") }
-    guard isCurrent(owner), let pid = owner.pid else { throw Problem("应用已变化，无法确认窗口。") }
+    guard isCurrent(owner), let pid = owner.pid else { throw WindowInstanceLost() }
     let root = AXUIElementCreateApplication(pid)
     let a = try attributes(
       root, ["AXWindows", "AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement"])

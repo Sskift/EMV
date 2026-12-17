@@ -40,8 +40,29 @@ private final class Simulation: WindowDriver {
   var ineffective = false
   var preflightBlocked = false
   var activeOwner: WindowOwner?
+  var terminated: WindowOwner?
+  var exitReads = 0
+  var onExitRead: ((Simulation) -> Void)?
 
   func isCurrent(_ owner: WindowOwner) -> Bool { running.contains(owner) }
+  func exitObservation(_ owner: WindowOwner) -> WindowExitObservation {
+    exitReads += 1
+    onExitRead?(self)
+    guard !denyRead else { return .permissionDenied }
+    guard terminated == owner else { return .unavailable }
+    if running.contains(where: {
+      owner.couldReplace(pid: $0.pid, name: $0.name, bundle: $0.bundle, url: $0.url)
+    }) {
+      return .replacement
+    }
+    return .terminated
+  }
+
+  func terminateTarget() {
+    terminated = activeOwner
+    running.removeAll { $0 == terminated }
+  }
+
   func installed(named name: String) throws -> WindowOwner? {
     try WindowOwner.match(name, among: [Self.offline])
   }
@@ -313,12 +334,137 @@ private final class Suite {
     let result = try await sim.execute(plan, confirmed: true)
     check(result.success && result.completed == 3 && result.total == 3, "verified batch")
     check(
+      result.acceptedCloseRequests == 3 && !result.observedTermination && !result.finishedByExit
+        && sim.exitReads == 0, "verified by window IDs without an exit inference")
+    check(
       (result.sent ?? 0) >= start && (result.sent ?? 0) <= Latency.now(), "first event timestamp")
     check(sim.events == [1, 2, 3] && sim.activeOwner == Simulation.chrome, "only approved ids")
     check(sim.front == 72 && sim.launches == 0, "no focus stealing")
     try await rejects("replayed confirmation") { _ = try await sim.execute(plan, confirmed: true) }
     try await rejects("all without named app") { _ = try sim.prepare(.closeAll, app: nil) }
     check(sim.events.count == 3, "no extra sends")
+  }
+
+  func closeExit() async throws {
+    let request = RequestRouter.classify("现在把我的 EMVLocalPanel 窗口都关掉。")
+    guard case .window(.closeAll, let app?, nil) = request else { fatalError("local panel scope") }
+    let panel = WindowOwner(
+      pid: 91, name: "EMVLocalPanel", bundle: "local.test.panel",
+      url: URL(fileURLWithPath: "/Applications/TestPanel.app"), launch: nil)
+    func fixture(_ n: Int = 1) -> Simulation {
+      let sim = Simulation()
+      sim.running[0] = panel
+      sim.state.items = Array(sim.state.items.prefix(n))
+      return sim
+    }
+    for kind in [WindowOperation.close, .closeAll] {
+      let sim = fixture()
+      let plan = try sim.prepare(kind, app: app)
+      sim.afterSend = { $0.terminateTarget() }
+      try await rejects("unconfirmed last window") { _ = try await sim.execute(plan) }
+      check(sim.events.isEmpty && sim.exitReads == 0 && sim.isCurrent(panel), "preview only")
+      let result = try await sim.execute(plan, confirmed: true)
+      check(result.finishedByExit && result.observedTermination && !result.interrupted, "last exit")
+      check(!result.success && result.completed == 0 && result.total == 1, "no AX readback")
+      check(result.acceptedCloseRequests == 1 && result.sent != nil, "dispatch was accepted")
+      check(
+        result.message.contains("已发送关闭请求") && result.message.contains("原应用已退出")
+          && !result.message.contains("已核实关闭") && !result.message.contains("0/1"),
+        "neutral last-window receipt")
+      try await rejects("replayed exit") { _ = try await sim.execute(plan, confirmed: true) }
+      check(sim.events == [1] && sim.exitReads == 1, "no retry after exit")
+    }
+    for step in 1...3 {
+      let sim = fixture(3)
+      sim.afterSend = { if $0.events.count == step { $0.terminateTarget() } }
+      let result = try await sim.execute(sim.prepare(.closeAll, app: app), confirmed: true)
+      check(result.completed == step - 1 && result.acceptedCloseRequests == step, "partial counts")
+      check(!result.success && result.observedTermination && result.total == 3, "no inferred close")
+      check(result.interrupted == (step < 3) && result.finishedByExit == (step == 3), "exit scope")
+      check(sim.events == Array(1...step) && sim.exitReads == 1, "do not continue after exit")
+    }
+    let single = fixture(2)
+    single.afterSend = { $0.terminateTarget() }
+    let partial = try await single.execute(
+      single.prepare(.close, app: app, title: "Alpha"), confirmed: true)
+    check(
+      partial.total == 1 && partial.observedTermination && partial.interrupted
+        && !partial.finishedByExit && single.events == [1], "named window with others remaining")
+
+    for replacement in [
+      WindowOwner(pid: 91, name: "Elsewhere", bundle: nil, url: nil, launch: Date()),
+      WindowOwner(pid: 92, name: "Other", bundle: "LOCAL.TEST.PANEL", url: nil, launch: nil),
+      WindowOwner(pid: 93, name: "Other", bundle: nil, url: panel.url, launch: nil),
+      WindowOwner(pid: 94, name: "EMV Local Panel.app", bundle: nil, url: nil, launch: nil),
+    ] {
+      let sim = fixture()
+      sim.afterSend = {
+        $0.terminateTarget()
+        $0.running.append(replacement)
+      }
+      let result = try await sim.execute(sim.prepare(.closeAll, app: app), confirmed: true)
+      check(
+        result.interrupted && !result.finishedByExit && !result.observedTermination, "successor")
+      check(result.completed == 0 && result.message.contains("变化") && sim.events == [1], "no retry")
+    }
+
+    for mode in ["missing", "denied", "sendError", "readError", "midRead", "modal", "transient"] {
+      let sim = fixture()
+      sim.afterSend = { s in
+        switch mode {
+        case "missing": s.running.removeFirst()  // Absence alone is not proof of termination.
+        case "denied":
+          s.terminateTarget()
+          s.denyRead = true
+        case "sendError":
+          s.terminateTarget()
+          throw Problem("模拟 AXPress 失败")
+        default:
+          s.duringRead = {
+            $0.terminateTarget()
+            $0.denyRead = mode == "readError"
+            $0.state.modal = mode == "modal"
+            $0.transientReads = mode == "transient" ? 1 : 0
+          }
+        }
+      }
+      let plan = try sim.prepare(.closeAll, app: app)
+      let result = try await plan.execute(confirmed: true, using: sim, verifyMS: 300)
+      let neutral = mode == "midRead" || mode == "transient"
+      check(
+        result.finishedByExit == neutral && result.interrupted != neutral, "exit evidence \(mode)")
+      check(
+        result.completed == 0 && !result.success && result.sent != nil && sim.events == [1],
+        "never fabricate a readback or retry \(mode)")
+      check(result.acceptedCloseRequests == (mode == "sendError" ? 0 : 1), "acceptance \(mode)")
+      if mode == "sendError" || mode == "readError" || mode == "modal" {
+        check(sim.exitReads == 0, "do not override AX failure or modal \(mode)")
+      }
+      if mode == "denied" { check(result.message.contains("权限"), "preserve permission issue") }
+    }
+    let minimize = fixture()
+    minimize.afterSend = { $0.terminateTarget() }
+    let lost = try await minimize.execute(minimize.prepare(.minimize, app: app))
+    check(
+      lost.interrupted && !lost.finishedByExit && lost.acceptedCloseRequests == 0
+        && minimize.exitReads == 0, "do not extend exit handling to unrelated operations")
+
+    for relaunched in [false, true] {
+      let sim = fixture()
+      sim.afterSend = { $0.running.removeFirst() }
+      sim.onExitRead = {
+        guard $0.exitReads == 2 else { return }
+        $0.terminateTarget()
+        if relaunched {
+          $0.running.append(
+            WindowOwner(pid: 95, name: panel.name, bundle: nil, url: nil, launch: nil))
+        }
+      }
+      let plan = try sim.prepare(.closeAll, app: app)
+      let result = try await plan.execute(confirmed: true, using: sim, verifyMS: 300)
+      check(result.finishedByExit != relaunched && result.interrupted == relaunched, "delayed exit")
+      check(sim.events == [1] && sim.exitReads == 2, "only retry missing lifecycle evidence")
+    }
   }
 
   func stalePlan() async throws {
@@ -773,6 +919,7 @@ private enum WindowActionsTests {
     suite.check(WindowOwner.canTarget(nil), "regular running app without bundle ID")
     try await suite.names()
     try await suite.closeBatch()
+    try await suite.closeExit()
     try await suite.stalePlan()
     try await suite.interrupted()
     try await suite.targetAndState()

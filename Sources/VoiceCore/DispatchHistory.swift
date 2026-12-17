@@ -1,5 +1,38 @@
 import Foundation
 
+/// One transient receipt per request. Store relative, acknowledged send
+/// timestamps only. Acknowledgment does not imply a visible state change.
+public struct DispatchTimeline: Sendable {
+  public private(set) var activation: Double?
+  public private(set) var first: Double?
+  public private(set) var last: Double?
+  public private(set) var count = 0
+  public init() {}
+
+  public mutating func record(_ elapsed: Double, switching: Bool = false) {
+    guard elapsed.isFinite, elapsed >= 0, elapsed >= (last ?? activation ?? 0) else { return }
+    if switching {
+      guard activation == nil, first == nil else { return }
+      activation = elapsed
+      return
+    }
+    first = first ?? elapsed
+    last = elapsed
+    count += 1
+  }
+
+  public func note(acousticToFinal: Double?) -> String {
+    let added = acousticToFinal ?? 0
+    guard added.isFinite, added >= 0, activation != nil || first != nil else { return "" }
+    func ms(_ elapsed: Double) -> String { String(format: "%.0f ms", added + elapsed) }
+    var parts = [String]()
+    if let activation { parts.append("切窗请求 " + ms(activation)) }
+    if let first { parts.append((count > 1 ? "首步派发 " : "操作派发 ") + ms(first)) }
+    if count > 1, let last { parts.append("末步派发 " + ms(last)) }
+    return "  ·  " + (acousticToFinal == nil ? "定稿后" : "音尾后") + parts.joined(separator: "，")
+  }
+}
+
 /// Local first-dispatch timings only. No text, audio, app identifiers, labels,
 /// coordinates, wall-clock timestamps or credentials are accepted or persisted.
 public struct DispatchHistory: Sendable {

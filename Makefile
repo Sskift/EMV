@@ -92,6 +92,7 @@ test-desktop-results:
 	python3 -B scripts/check-desktop-report.py
 	python3 -B scripts/desktop_report.py
 	python3 -B scripts/named_editor_report.py --interrupted docs/data/desktop-06/named-063/01.ndjson docs/data/desktop-06/named-063/0[2-6].ndjson
+	python3 -B scripts/named_editor_report.py docs/data/desktop-06/named-064.ndjson
 
 .PHONY: test-window-text
 test-window-text:
@@ -104,6 +105,7 @@ desktop-guard-test:
 # Audit the stored traces without screen capture, desktop interaction or services.
 .PHONY: test-perception replay-perception
 test-perception:
+	python3 -B Tests/Perception/VisualCheck/report.py
 	python3 -B Tests/Perception/Video/report.py Tests/Perception/Video/measurements.csv
 	python3 -B Tests/Perception/Video/Stream/review.py Tests/Perception/Video/Stream/measurements.csv
 	python3 -B Tests/Perception/Video/Stream/review.py --probe Tests/Perception/Video/Stream/probe.csv
@@ -129,6 +131,7 @@ test-perception:
 replay-perception: test-perception
 	bash Tests/Perception/MCP/check-signal.sh
 	bash Tests/Perception/Hybrid/run.sh
+	bash Tests/Perception/VisualCheck/run.sh
 ifdef SKFIY_NEXT
 	bash Tests/Perception/MCP/check-cache.sh "$(SKFIY_NEXT)"
 	bash Tests/Perception/MCP/check-transport.sh "$(SKFIY_NEXT)"
