@@ -67,7 +67,10 @@ import Carbon.HIToolbox
           control.stop()
           return
         }
-        if control.awaitingApproval && e.type == .mouseMoved { return }
+        if control.awaitingApproval && e.type == .mouseMoved {
+          self.anchor = NSEvent.mouseLocation
+          return
+        }
         if e.type == .mouseMoved {
           let point = NSEvent.mouseLocation
           let old = self.anchor ?? point

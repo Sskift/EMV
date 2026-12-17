@@ -56,7 +56,7 @@ private let commandAccent = NSColor(name: nil) { appearance in
     symbol.contentTintColor = commandAccent
     symbolWell.addSubview(symbol)
 
-    let title = NSTextField(labelWithString: "EMV · 文字指令")
+    let title = NSTextField(labelWithString: "EMV · 提问或指令")
     title.font = .systemFont(ofSize: 12, weight: .semibold)
     title.textColor = .labelColor
     title.frame = NSRect(x: 54, y: 85, width: 160, height: 18)
@@ -74,7 +74,7 @@ private let commandAccent = NSColor(name: nil) { appearance in
     field.bezelStyle = .roundedBezel
     field.font = .systemFont(ofSize: 14)
     field.focusRingType = .default
-    field.setAccessibilityLabel("EMV 文字指令")
+    field.setAccessibilityLabel("EMV 提问或指令")
     field.target = self
     field.action = #selector(submit)
     plate.addSubview(field)
@@ -107,37 +107,36 @@ private let commandAccent = NSColor(name: nil) { appearance in
     state.stop(silent: true, clearNumbers: false)
     state.refresh()
     pid = app.processIdentifier
-    let practice = pid == ProcessInfo.processInfo.processIdentifier
-    let willDrive = state.canDrive && !practice
-    let action = practice ? "练习" : willDrive ? "执行" : "预览"
-    let mode = practice ? "练习" : willDrive ? "真实执行" : "预览"
+    let willDrive = state.canDrive && state.trusted
+    let willOpenApps = !state.trusted && state.canOpenApps
+    let mode = willDrive ? "真实执行" : (willOpenApps ? "仅打开或切换应用" : "仅预览")
+    let desktopHint = willDrive
+      ? "桌面真实执行"
+      : (willOpenApps ? "仅打开或切换应用，试试「打开访达」" : "仅预览，不发送桌面事件")
     let appName = app.localizedName ?? app.bundleIdentifier ?? "进程 \(pid)"
     field.stringValue = ""
-    field.placeholderString = "输入指令，例如「点击保存」"
-    appLabel.stringValue = "目标：\(appName) · \(mode)"
-    submitButton.title = action
-    submitButton.setAccessibilityLabel("\(action)文字指令")
-    if practice {
-      safety.stringValue = "回车练习 · Esc 取消 · 仅操作 EMV 练习区"
-    } else if willDrive {
-      safety.stringValue = "回车执行 · Esc 取消 · 前台应用变化时不会派发"
-    } else {
-      safety.stringValue = "回车预览 · Esc 取消 · 仅显示路径，不会控制桌面"
-    }
+    field.placeholderString = "提问或下达指令，可指定目标应用"
+    // Frontmost app is context, not a locked target; Control owns targeting and confirmation.
+    appLabel.stringValue = pid == ProcessInfo.processInfo.processIdentifier
+      ? "全局入口 · \(mode)" : "前台：\(appName) · \(mode)"
+    submitButton.title = "提交"
+    submitButton.setAccessibilityLabel("提交提问或指令")
+    let answerMode = state.allowAnswers ? "问答开" : "问答关"
+    safety.stringValue = "\(answerMode) · \(desktopHint) · 指令中写明应用名 · Esc 取消"
     center()
     makeKeyAndOrderFront(nil)
     makeFirstResponder(field)
   }
 
   @objc private func submit() {
-    let text = field.stringValue
+    let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     orderOut(nil)
     guard let state, !text.isEmpty else { return }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
       state.stop()
       return
     }
-    state.typed(text, lab: pid == ProcessInfo.processInfo.processIdentifier)
+    state.submitRequest(text)
   }
 
   override func cancelOperation(_ sender: Any?) { orderOut(nil) }

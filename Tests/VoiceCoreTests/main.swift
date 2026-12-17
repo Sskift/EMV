@@ -46,6 +46,10 @@ equal(tail.end, 100)
 let route = RouteTests()
 let wire = ProtocolTests()
 try route.testLocal()
+try checkEnglishCommand()
+try checkExplicitSequence()
+try checkRequests()
+try checkAnswer()
 try route.testReject()
 for verb in ["点击。", "点", "指向。", "输入", "移动到"] { expectError(try Router.route(verb)) }
 equal(Router.number("第十二个"), 12)
@@ -102,6 +106,7 @@ if let port = ProcessInfo.processInfo.environment["EMV_FIXTURE_PORT"], let n = I
   equal(branches.choices, [Step(.click(12)), Step(.click(1))])
   yes(branches.first != nil)
   yes(branches.end >= branches.first!)
+  try await checkAnswerConnection(config)
 }
 equal(try PlannerWire.decode("T", targets: [], userText: "在搜索框输入“EMV”"), Step(.type("EMV")))
 expectError(try PlannerWire.decode("T", targets: [], userText: "点击增加"))

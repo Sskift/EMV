@@ -1,0 +1,381 @@
+{
+  "scope": "EMV reply panel, main interface, command bar and related offline QA. Each model verified from Claude Code request, assistant, and modelUsage fields. Service-internal routing not independently verifiable. The isolated Control stub was used for design drafts only; all accepted renders used production front-end and backend bindings. No external control, microphone, foreground activation, screen capture, Keychain, or live answer requests.",
+  "provider_type": "Bailian Anthropic-compatible",
+  "model": "kimi-k3.1-pro",
+  "verified_count": 11,
+  "sessions": [
+    {
+      "task": "reply-panel",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 655.2,
+      "turns": 8,
+      "tool_counts": {
+        "Read": 5,
+        "Edit": 2
+      },
+      "read": [
+        "repo/Sources/EMV/Views.swift",
+        "repo/Sources/EMV/Overlay.swift",
+        "preview/accepted/02-configured-ready.png",
+        "repo/Sources/EMV/ReplyPanel.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/ReplyPanel.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-dashboard",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 564.7,
+      "turns": 18,
+      "tool_counts": {
+        "Read": 7,
+        "Edit": 10
+      },
+      "read": [
+        "repo/Sources/EMV/Views.swift",
+        "preview/accepted/02-configured-ready.png",
+        "preview/accepted/03-listening-synthetic.png"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Views.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-observe",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 299.8,
+      "turns": 6,
+      "tool_counts": {
+        "Read": 2,
+        "Edit": 3
+      },
+      "read": [
+        "preview/reply.noindex/ReplyObserve.swift"
+      ],
+      "requested_writes": [
+        "preview/reply.noindex/ReplyObserve.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-bar",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 54.0,
+      "turns": 5,
+      "tool_counts": {
+        "Read": 1,
+        "Edit": 3
+      },
+      "read": [
+        "repo/Sources/EMV/CommandBar.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/CommandBar.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-contract",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 8.7,
+      "turns": 3,
+      "tool_counts": {
+        "Read": 1,
+        "Edit": 1
+      },
+      "read": [
+        "preview/reply.noindex/stage/mock/Sources/EMV/Controller.swift"
+      ],
+      "requested_writes": [
+        "preview/reply.noindex/stage/mock/Sources/EMV/Controller.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-polish",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 225.4,
+      "turns": 13,
+      "tool_counts": {
+        "Read": 5,
+        "Edit": 7
+      },
+      "read": [
+        "repo/Sources/EMV/Views.swift",
+        "preview/reply.noindex/preview/mock/first/02-configured-ready.png",
+        "preview/reply.noindex/preview/mock/first/17-reply-answer-synthetic.png"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Views.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-tests",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 187.0,
+      "turns": 11,
+      "tool_counts": {
+        "Read": 9,
+        "Edit": 1
+      },
+      "read": [
+        "repo/Sources/EMV/ReplyPanel.swift",
+        "preview/reply.noindex/ReplyObserve.swift",
+        "repo/Tests/ReplyPanel/ReplyPanelTests.swift"
+      ],
+      "requested_writes": [
+        "repo/Tests/ReplyPanel/ReplyPanelTests.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-panel-align",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 136.9,
+      "turns": 19,
+      "tool_counts": {
+        "Read": 2,
+        "Edit": 16
+      },
+      "read": [
+        "repo/Sources/EMV/ReplyPanel.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/ReplyPanel.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-avoid",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 145.9,
+      "turns": 20,
+      "tool_counts": {
+        "Read": 3,
+        "Edit": 16
+      },
+      "read": [
+        "repo/Sources/EMV/ReplyPanel.swift",
+        "repo/Tests/ReplyPanel/ReplyPanelTests.swift",
+        "repo/Sources/EMV/Overlay.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/ReplyPanel.swift",
+        "repo/Tests/ReplyPanel/ReplyPanelTests.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-final-view",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 187.3,
+      "turns": 27,
+      "tool_counts": {
+        "Read": 17,
+        "Edit": 9
+      },
+      "read": [
+        "repo/Sources/EMV/Views.swift",
+        "preview/reply.noindex/preview/mock/round3/19-reply-preview-synthetic.png"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/Views.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "reply-hidden-point",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 57.7,
+      "turns": 11,
+      "tool_counts": {
+        "Read": 6,
+        "Edit": 4
+      },
+      "read": [
+        "repo/Sources/EMV/ReplyPanel.swift"
+      ],
+      "requested_writes": [
+        "repo/Sources/EMV/ReplyPanel.swift"
+      ],
+      "tool_errors": 0
+    }
+  ],
+  "sha256": {
+    "Sources/EMV/CommandBar.swift": "fd43a79320bc5c0b6871c173d5ff071598a3cd236897820dfdbd91d0a1d38cb9",
+    "Sources/EMV/ReplyPanel.swift": "8ffec579c7dac219d2c334b71c5f4c422fcb32a540f0410450b6a7d59af98bd0",
+    "Sources/EMV/Views.swift": "4bcb15967d85829b4fb6217c2f15a4c4c9fbb0bc3d9f770082739c9be01083be",
+    "Tests/ReplyPanel/ReplyPanelTests.swift": "34191be6b33b2976e1739eeed958001158067e3b3b935bc212523e166335078b"
+  },
+  "previews": {
+    "main-answer.png": "89dfcbce1080988a8f9d6977733a01d528ce7044faf0ed75e199c4fa77347be0",
+    "main-confirm.png": "dfe0b044808582f6c75e8ecabf3f3f23540ebe3cb2d94ef72ad57925068b5d25",
+    "main-dark.png": "0875ef366f296ecd5522fa503f6a1eb1b3fe976d76e2726c39ea3f6c702ad9a6",
+    "main-no-permissions.png": "7b238980149b1b3f602bfe0bc38c36d576ffe0397bbe0b26c4d69c626a4802ab",
+    "main-ready.png": "b1c095fb76dc5a5aadb3237aaa50a62ddc8926d6b6a57f3bc86ac7bfda757dbb",
+    "main-streaming.png": "75c6433e4cd03d1976d6847cdeedffeb202815210e598de16b126e3e50075e90",
+    "panel-answer-compact.png": "a93c70463e7d560bb4c9dae84b6fb22b294dcd09c9a483ef96f0030cb0478b46",
+    "panel-answer-dark-expanded.png": "4f6ba5e81c49097bbf36d2bca76ab7868724dff5df6d18460c48e6f67d7c8f96",
+    "panel-confirmation.png": "7131028bed516e2e429d50800c1229ee16cb63e2e7abdfd81158efffeb118df4",
+    "panel-preview.png": "d0e72001279a918f1e674aff87c67b0933808bf5e66c1dd366e42cca9c4603d4",
+    "panel-streaming-updated.png": "d2c5b2b217bd396684a3449d7fbecbfb72907c17fa30f8b383b7d6b3f8c7e817",
+    "panel-streaming.png": "66d224ab4a217ea7839eb1bc36953014ecc08187564bf5a7fd5034162d3db3ab",
+    "panel-thinking.png": "cf7c6ce574583fd8951c2bcbb2394c7bb74c21594bab6f112671c8a387bb804a",
+    "settings.png": "3ec6b3e7f4100ef5121380f82e7cfc21c8c0db7f17317cdd1c8ac3220fc9c0d4"
+  },
+  "cli_notice": "Claude Code emitted unrecognized_model for this custom model ID. All completed CLI model, response model, and modelUsage fields matched.",
+  "qa": {
+    "builds": [
+      "Debug",
+      "Release"
+    ],
+    "method": "Synthetic state in native hidden windows. Avoidance, timing and expiry rules evaluated with production code, not a physical multi-display test.",
+    "dashboard_states": 18,
+    "dashboard_sizes": [
+      "680x620",
+      "740x720",
+      "920x820"
+    ],
+    "approval_windows": 4,
+    "renders_nonblank": 58,
+    "lab_checks": 9,
+    "panel_rules_checked": 26,
+    "panel_frames": 7,
+    "panel_streaming_state_changed": true,
+    "stream_update_coalescing_ms": 42,
+    "stable_ui_hashes": true,
+    "secondary_text_contrast_minimum": {
+      "light": 6.225,
+      "dark": 6.31
+    },
+    "contrast_method": "sRGB colors in four hidden views, light and dark with SwiftUI appearsActive true or false. No foreground activation.",
+    "settings_preview_size": "740x1330 pt",
+    "no_screen_capture": true,
+    "measurements": "All submitted questions, answers, permission states, examples and interaction timings in the preview images are synthetic."
+  }
+}

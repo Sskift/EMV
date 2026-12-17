@@ -196,3 +196,42 @@ public enum Network {
     }
   }
 }
+
+extension Network {
+  /// Stream the first visible token immediately. Coalesce later fragments to
+  /// avoid re-laying out a full paragraph for every sub-token.
+  public static func answer(
+    _ config: PlannerConfig, question: String, allowRetry: Bool = true,
+    update: @escaping @Sendable (String) async -> Void
+  ) async throws -> String {
+    for off in allowRetry ? [true, false] : [true] {
+      try Task.checkCancellation()
+      let request = try AnswerWire.request(config, question: question, thinkingOff: off)
+      let (bytes, response) = try await session.bytes(for: request)
+      defer { bytes.task.cancel() }
+      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+      if allowRetry && off && [400, 422].contains(status) { continue }
+      guard status == 200 else { throw Problem("回答请求失败 · HTTP \(status)") }
+      var stream = AnswerStream()
+      var last = -Double.infinity
+      var shown = ""
+      for try await line in bytes.lines {
+        try Task.checkCancellation()
+        let changed = try stream.accept(line)
+        let now = Latency.now()
+        if (changed && now - last >= 28) || stream.finished {
+          let visible = stream.text.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !visible.isEmpty && visible != shown {
+            last = now
+            shown = visible
+            await update(visible)
+            try Task.checkCancellation()
+          }
+        }
+        if stream.finished { return stream.text }
+      }
+      throw Problem("回答连接提前结束。")
+    }
+    throw Problem("请检查问答模型参数。")
+  }
+}

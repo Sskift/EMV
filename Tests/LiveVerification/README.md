@@ -1,0 +1,58 @@
+# 在 macOS 上复查 0.6.1
+
+## 从原始数据重算
+
+`make test-desktop-results test-miniwob` 离线复核两个 CSV、相同声音配对、时间戳、网页奖励和中文回归。无需账号，不会打开应用。指标定义和限制见[安装版实测](../../docs/desktop-06.md)。
+
+要重新生成合成录音，安装 ffmpeg，并在 macOS 准备 Tingting、Eddy（普通话）、Meijia 系统语音。下面的命令用本机「say」写音频文件，裁去尾部静音，不播放、不录音、不调用 EMV 或任何网络服务。它会把 16 kHz 单声道、小端 PCM16 与每项 SHA-256 比较。系统音色和 ffmpeg 版本可能影响字节。
+
+```sh
+run_dir="$(mktemp -d)"
+python3 Tests/LiveVerification/fixtures.py "$run_dir/voice"
+```
+
+## 可选的安装版测试
+
+**以下每个回放命令都会向豆包发送合成音频并消耗额度。** 问答还会使用已配置的推理服务。命令行工具不读取麦克风。请仅使用自己的测试配置和合成音频。建议分批运行，先检查预算。一次批处理不超过 120 秒，单条不超过 10 秒。每条含按键模拟填充 0.16 秒或连续模拟填充 1 秒。语音计费方式和网络重试可能影响实际账单。
+
+从 Launch Services 调用已安装应用，保留该程序已有的权限归属。使用新的输出目录，避免覆盖已有结果。正常使用的开关在 EMV 主窗口中设置。命令中的 `-n` 启动一个只运行这次诊断的进程。
+
+```sh
+app="$HOME/Applications/EMV.app"
+# 只识别和路由，不能启动或关闭应用。
+open -n -g -W --stdout "$run_dir/classify.ndjson" --stderr "$run_dir/classify.err" \
+  "$app" --args --classify-replay "$run_dir/voice/Ti-voiceChrome.pcm"
+# 只回答问题，调用 DeepSeek。测试时可打开「屏幕回答浮窗」。
+open -n -g -W --stdout "$run_dir/answer.ndjson" --stderr "$run_dir/answer.err" \
+  "$app" --args --answer-replay "$run_dir/voice/Ti-color.pcm"
+```
+
+**下面两组会实际改变前台应用或选区。** 请在独立测试时段运行并保持前台不变。应用启动诊断每批至多 12 条，限定系统自带的时钟、词典和计算器，复核安装路径、包标识和实际前台进程。它不读取这些应用的内容，也不会在其中点击。测试前先打开「打开或切换应用」或已有授权下的「允许桌面控制」。将 `--apps-replay` 改为 `--apps-replay-live` 可比较自动断句。
+
+```sh
+open -n -g -W --stdout "$run_dir/apps.ndjson" --stderr "$run_dir/apps.err" \
+  "$app" --args --apps-replay "$run_dir/voice/Ti-clock.pcm" \
+  "$run_dir/voice/Ti-dict.pcm" "$run_dir/voice/Ti-calc.pcm"
+```
+
+文本编辑测试需要有效的辅助功能权限和 EMV 桌面控制。只打开一个新建的临时文本文件，限定全选、移到末尾和移到开头，复核文档路径、窗口、长度和选区。保留未修改的测试文件供检查。将 `--editor-replay` 改为 `--editor-replay-live` 可测自动断句。若前台被更换或无法核对身份，应停止本轮。
+
+```sh
+open -n -g -W --stdout "$run_dir/editor.ndjson" --stderr "$run_dir/editor.err" \
+  "$app" --args --editor-replay "$run_dir/voice/Ti-select.pcm" \
+  "$run_dir/voice/Ti-bottom.pcm" "$run_dir/voice/Ti-top.pcm"
+```
+
+输入与结果对照见 [voice.csv](../../docs/data/desktop-06/voice.csv)。`utility` 是预期的系统应用标识，`verified` 还要求状态变化和派发回执。`not-sent` 代表没有确认成功的派发记录，后台可能已经创建进程。`rejected` 表示诊断未接受识别结果或目标变化。只判断语义的 `classified` 不能计入实际完成率。诊断模式的应用限定清单不会限制普通主界面。
+
+## 可选的固定网页和百炼对照
+
+按 [MiniWoB++ 复现步骤](../../docs/miniwob.md) 获取上游仓库。先运行不接收凭据、不请求推理的构建检查。
+
+```sh
+Tests/LiveVerification/replay-cloud.sh /path/to/miniwob-plusplus --build-only
+```
+
+要在自己的计费账号复测，请在本机通过可信凭据工具向该脚本的标准输入传入单个 JSON 对象，字段为 `base` 和 `key`。参数第二项改为 `--allow-38-requests`，每次最多 38 个付费请求。不要把密钥写入参数、仓库或报告。这项特定复测仅接受百炼北京区域专属域名的 HTTPS 兼容接口和 `deepseek-v4.1-flash-1214`。没有联网授权时请只执行构建。
+
+脚本只提取固定版本的网页，使用非持久 WebKit 并禁止其联网。6 次纯文本回答后，对 4 类任务的 8 个相同种子各做一次真实推理，关闭应用层重试。结果按行写入标准输出。模型只收到测试说明和可见候选。候选通过策略后，测试程序直接点击隔离网页，并记录正常产品是否会要求确认。不会操作用户的浏览器。

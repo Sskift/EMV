@@ -212,6 +212,205 @@ struct LabButton: NSViewRepresentable {
   }
 }
 
+private struct ReplyPhaseStyle {
+  let title: String
+  let detail: String
+  let icon: String
+  let color: Color
+}
+
+/// Real questions, desktop commands and replies live here. Only the inner
+/// reply viewport follows streaming snapshots, never the outer window.
+private struct ReplyWorkspace: View {
+  @ObservedObject var c: Control
+  @State private var requestText = ""
+
+  private var trimmedRequest: String {
+    requestText.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var phaseStyle: ReplyPhaseStyle {
+    switch c.replyPhase {
+    case .idle:
+      return ReplyPhaseStyle(
+        title: "回答", detail: "EMV 的理解与回答",
+        icon: "text.bubble", color: EMVColor.secondary)
+    case .thinking:
+      return ReplyPhaseStyle(
+        title: "正在理解", detail: "处理你的输入",
+        icon: "ellipsis.message.fill", color: EMVColor.accent)
+    case .streaming:
+      return ReplyPhaseStyle(
+        title: "回答中", detail: "实时更新",
+        icon: "dot.radiowaves.left.and.right", color: EMVColor.accent)
+    case .answer:
+      return ReplyPhaseStyle(
+        title: "回答", detail: "可滚动阅读与复制",
+        icon: "checkmark.circle.fill", color: EMVColor.accent)
+    case .intent:
+      return ReplyPhaseStyle(
+        title: "操作意图", detail: "EMV 的理解",
+        icon: "lightbulb.fill", color: EMVColor.accent)
+    case .preview:
+      return ReplyPhaseStyle(
+        title: "预览", detail: "桌面控制 · 仅预览",
+        icon: "eye.fill", color: EMVColor.secondary)
+    case .action:
+      return ReplyPhaseStyle(
+        title: "操作结果", detail: "当前状态",
+        icon: "cursorarrow.click.2", color: EMVColor.accent)
+    case .confirmation:
+      return ReplyPhaseStyle(
+        title: "等待确认", detail: "请审阅确认提示",
+        icon: "hand.raised.fill", color: EMVColor.warning)
+    case .error:
+      return ReplyPhaseStyle(
+        title: "错误", detail: "请查看信息并重试",
+        icon: "exclamationmark.triangle.fill", color: EMVColor.stop)
+    case .stopped:
+      return ReplyPhaseStyle(
+        title: "已停止", detail: "当前请求已中断",
+        icon: "stop.circle.fill", color: EMVColor.secondary)
+    }
+  }
+
+  private var replyDisplay: String {
+    if !c.replyText.isEmpty { return c.replyText }
+    switch c.replyPhase {
+    case .idle: return ""
+    case .thinking: return "正在理解…"
+    case .streaming: return "等待回答内容…"
+    case .answer: return "本次没有回答文字。"
+    case .intent: return "等待操作意图…"
+    case .preview: return "等待预览内容…"
+    case .action: return "等待状态更新…"
+    case .confirmation: return "请在确认提示中审阅操作。"
+    case .error: return c.message.isEmpty ? "请求未完成。" : c.message
+    case .stopped: return "已停止。"
+    }
+  }
+
+  private var showsReply: Bool {
+    c.replyPhase != .idle || !c.replyText.isEmpty
+  }
+
+  private func submitRequest() {
+    let line = trimmedRequest
+    guard !line.isEmpty, !c.busy else { return }
+    requestText = ""
+    c.submitRequest(line)
+  }
+
+  private func copyReply() {
+    guard !c.replyText.isEmpty else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(c.replyText, forType: .string)
+  }
+
+  private func followReply(_ proxy: ScrollViewProxy) {
+    guard c.replyPhase == .thinking || c.replyPhase == .streaming else { return }
+    proxy.scrollTo("reply.bottom", anchor: .bottom)
+  }
+
+  var body: some View {
+    let phase = phaseStyle
+    return VStack(alignment: .leading, spacing: 9) {
+      HStack(spacing: 8) {
+        Text("提问或下达指令")
+          .font(.system(size: 13, weight: .semibold))
+        Spacer(minLength: 0)
+        if c.busy {
+          Button {
+            c.stop()
+          } label: {
+            Label("停止", systemImage: "stop.fill")
+          }
+          .buttonStyle(EMVProminentButtonStyle(color: EMVColor.stop, foreground: .white))
+          .accessibilityIdentifier("request.stop")
+          .help("停止当前请求 · ⌃⌥Esc")
+        } else {
+          Text("问答\(c.allowAnswers ? "已开启" : "已关闭") · 浮窗\(c.showReplyPanel ? "已开启" : "已关闭")")
+            .font(.system(size: 10.5))
+            .foregroundStyle(EMVColor.secondary)
+            .lineLimit(1)
+        }
+      }
+      HStack(spacing: 8) {
+        HStack(spacing: 8) {
+          Image(systemName: "text.cursor")
+            .foregroundStyle(EMVColor.secondary)
+          TextField("例如：切换到 Chrome，或问 EMV 能做什么", text: $requestText)
+            .textFieldStyle(.plain)
+            .disabled(c.busy)
+            .onSubmit(submitRequest)
+            .accessibilityIdentifier("request.input")
+        }
+        .fieldSurface()
+        Button("提交", action: submitRequest)
+          .buttonStyle(EMVProminentButtonStyle())
+          .disabled(trimmedRequest.isEmpty || c.busy)
+          .accessibilityIdentifier("request.submit")
+      }
+      Text(c.busy
+           ? "正在处理当前请求；点“停止”或按 ⌃⌥Esc 可中断。"
+           : "可点名应用，如“打开访达”。问答只发送问题文字，桌面共享可单独设置。")
+        .font(.system(size: 10.5))
+        .foregroundStyle(EMVColor.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+
+      if showsReply {
+        Divider().overlay(EMVColor.line.opacity(0.75))
+        HStack(spacing: 8) {
+          Image(systemName: phase.icon)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(phase.color)
+            .frame(width: 17)
+          Text(phase.title)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(phase.color)
+            .accessibilityIdentifier("reply.phase")
+            .accessibilityLabel("回答状态：\(phase.title)")
+            .accessibilityValue(c.replyPhase.rawValue)
+          Text(phase.detail)
+            .font(.system(size: 10.5))
+            .foregroundStyle(EMVColor.secondary)
+            .lineLimit(1)
+          Spacer(minLength: 4)
+          if !c.replyText.isEmpty {
+            Button("复制", action: copyReply)
+              .buttonStyle(EMVQuietButtonStyle(compact: true))
+              .accessibilityIdentifier("reply.copy")
+          }
+        }
+        ScrollViewReader { proxy in
+          ScrollView(.vertical) {
+            VStack(spacing: 0) {
+              Text(replyDisplay)
+                .font(.system(size: 13))
+                .foregroundStyle(c.replyText.isEmpty ? EMVColor.secondary : EMVColor.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 2)
+                .accessibilityIdentifier("reply.text")
+              Color.clear
+                .frame(height: 1)
+                .id("reply.bottom")
+            }
+          }
+          .frame(height: c.replyPhase == .streaming || c.replyPhase == .answer ? 122 : 62)
+          .scrollIndicators(.automatic)
+          .onAppear { followReply(proxy) }
+          .onChange(of: c.replyText) { _, _ in followReply(proxy) }
+          .onChange(of: c.replyPhase) { _, _ in followReply(proxy) }
+        }
+        .animation(nil, value: c.replyText)
+      }
+    }
+    .sectionSurface(padding: 14)
+  }
+}
+
 struct Dashboard: View {
   @ObservedObject var c: Control
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -374,9 +573,10 @@ struct Dashboard: View {
 
   private var workspace: some View {
     VStack(alignment: .leading, spacing: 12) {
+      ReplyWorkspace(c: c)
+      driveControl
       if needsSetup { setupGuide }
       voiceConsole
-      driveControl
       practice
       latency
     }
@@ -428,9 +628,9 @@ struct Dashboard: View {
   }
 
   private var setupDetail: String {
-    if !c.hasASR { return "保存语音识别 Key；辅助功能仅在实际控制桌面时需要。" }
+    if !c.hasASR { return "保存语音识别 Key。打开或切换应用无须授权辅助功能。" }
     if !c.micGranted { return "语音识别已配置。允许麦克风后，就可以按住快捷键说话。" }
-    return "语音已可用。授权辅助功能后才能控制其他应用；不授权也可预览。"
+    return "语音已可用。无需辅助功能也能打开或切换应用，授权后可管理窗口和点击控件。"
   }
 
   private var setupActionTitle: String {
@@ -450,16 +650,28 @@ struct Dashboard: View {
   }
 
   private var voiceTitle: String {
-    if c.awaitingApproval { return "等待你的确认" }
+    if c.awaitingApproval { return "等待确认" }
     if c.listening { return c.live ? "连续聆听中" : "正在聆听" }
     if c.working && c.metric.path.hasPrefix("自检") { return "正在验证指针" }
     if c.working {
       if c.isLab { return "正在运行本机练习" }
-      return c.canDrive ? "正在执行桌面操作" : "正在生成预览"
+      switch c.replyPhase {
+      case .thinking, .streaming, .answer:
+        return "正在处理你的输入"
+      case .intent:
+        return "已理解操作意图"
+      case .preview:
+        return "桌面预览"
+      case .action:
+        return "操作状态"
+      default:
+        if !c.trusted { return c.canOpenApps ? "处理应用启动指令" : "预览桌面指令" }
+        return c.canDrive ? "处理桌面指令" : "预览桌面指令"
+      }
     }
-    if !c.hasASR { return "从语音配置开始" }
-    if !c.micGranted { return "语音已配置，等待麦克风授权" }
-    return "准备就绪"
+    if !c.hasASR { return "语音待配置，可直接输入" }
+    if !c.micGranted { return "语音待授权，可直接输入" }
+    return "语音就绪"
   }
 
   private var voiceIcon: String {
@@ -490,29 +702,37 @@ struct Dashboard: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 6)
-        Button(action: primaryVoiceAction) {
-          Label(
-            c.busy ? "停止" : c.hasASR ? "开始聆听" : "配置语音",
-            systemImage: c.busy ? "stop.fill" : c.hasASR ? "mic.fill" : "slider.horizontal.3")
-            .frame(minWidth: 78)
+        if c.busy {
+          HStack(spacing: 6) {
+            KeyCap(text: "⌃⌥Esc")
+            Text("可停止当前任务")
+              .font(.system(size: 10.5))
+              .foregroundStyle(EMVColor.secondary)
+              .lineLimit(1)
+          }
+        } else {
+          Button(action: primaryVoiceAction) {
+            Label(
+              c.hasASR ? "开始聆听" : "配置语音",
+              systemImage: c.hasASR ? "mic.fill" : "slider.horizontal.3")
+              .frame(minWidth: 78)
+          }
+          .buttonStyle(EMVProminentButtonStyle())
+          .disabled(c.hasASR && !c.micGranted)
         }
-        .buttonStyle(EMVProminentButtonStyle(
-          color: c.busy ? EMVColor.stop : EMVColor.accent,
-          foreground: c.busy ? .white : EMVColor.onAccent))
-        .disabled(!c.busy && c.hasASR && !c.micGranted)
       }
 
-      if c.listening || !c.transcript.isEmpty {
+      if c.listening || visibleTranscript != nil {
         VStack(alignment: .leading, spacing: 5) {
           if c.listening {
             VoiceWave(listening: true, meter: c.meter, reduceMotion: reduceMotion)
           }
-          if !c.transcript.isEmpty {
+          if let transcript = visibleTranscript {
             Text(transcriptEyebrow)
               .font(.system(size: 10, weight: .semibold))
               .foregroundStyle(EMVColor.secondary)
-            Text(c.transcript)
-              .font(.system(size: 13, weight: .medium))
+            Text(transcript)
+              .font(.system(size: 12.5, weight: .medium))
               .foregroundStyle(EMVColor.ink)
               .lineLimit(3)
               .textSelection(.enabled)
@@ -525,33 +745,6 @@ struct Dashboard: View {
         .overlay(
           RoundedRectangle(cornerRadius: 10, style: .continuous)
             .stroke(EMVColor.line.opacity(0.65), lineWidth: 0.6))
-      }
-
-      VStack(alignment: .leading, spacing: 7) {
-        HStack(spacing: 7) {
-          Text("本机练习指令")
-            .font(.system(size: 11, weight: .semibold))
-          Text("练习只在 EMV 内执行。模型规划会发送指令和练习控件")
-            .font(.system(size: 10.5))
-            .foregroundStyle(EMVColor.secondary)
-          Spacer(minLength: 0)
-        }
-        HStack(spacing: 8) {
-          HStack(spacing: 8) {
-            Image(systemName: "keyboard")
-              .foregroundStyle(EMVColor.secondary)
-            TextField("例如：点击增加", text: $text)
-              .textFieldStyle(.plain)
-              .onSubmit { run(false) }
-          }
-          .fieldSurface()
-          Button("运行练习") { run(false) }
-            .buttonStyle(EMVQuietButtonStyle())
-          Button("模型规划") { run(true) }
-            .buttonStyle(EMVQuietButtonStyle())
-            .disabled(!c.hasLLM)
-            .help(c.hasLLM ? "让 DeepSeek 规划这条指令，会发送指令和练习控件" : "请先在设置中配置 DeepSeek")
-        }
       }
 
       VStack(alignment: .leading, spacing: 7) {
@@ -570,7 +763,7 @@ struct Dashboard: View {
         HStack(spacing: 12) {
           HStack(spacing: 6) {
             KeyCap(text: "⌃⌥K")
-            Text("前台文字指令").shortcutText
+            Text("提问或指令").shortcutText
             KeyCap(text: "⌃⌥N")
             Text("显示编号").shortcutText
           }
@@ -592,11 +785,17 @@ struct Dashboard: View {
     .sectionSurface(padding: 14)
   }
 
+  private var visibleTranscript: String? {
+    let transcript = c.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !transcript.isEmpty else { return nil }
+    let reply = c.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return transcript == reply ? nil : c.transcript
+  }
+
   private var transcriptEyebrow: String {
     if c.metric.path.hasPrefix("自检") { return "指针自检 · 独立测试窗口" }
-    if c.working || c.awaitingApproval { return "当前指令 · 已提交" }
-    if c.listening { return "聆听文本 · 可能随语音更新" }
-    return "最近识别结果"
+    if c.listening { return "语音转写 · 实时更新" }
+    return "你的输入"
   }
 
   private func primaryVoiceAction() {
@@ -614,46 +813,74 @@ struct Dashboard: View {
       ZStack {
         RoundedRectangle(cornerRadius: 9, style: .continuous)
           .fill(EMVColor.raised)
-        Image(systemName: c.canDrive ? "cursorarrow.click.2" : "eye")
+        Image(systemName: c.trusted
+              ? (c.canDrive ? "cursorarrow.click.2" : "eye")
+              : (c.canOpenApps ? "app.badge" : "eye"))
           .font(.system(size: 16, weight: .semibold))
-          .foregroundStyle(c.canDrive ? EMVColor.accent : EMVColor.secondary)
+          .foregroundStyle(desktopActive ? EMVColor.accent : EMVColor.secondary)
       }
       .frame(width: 34, height: 34)
-      VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 8) {
-          Text("桌面控制").font(.system(size: 13, weight: .semibold))
-          Text(c.canDrive ? "允许执行" : "仅预览")
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 7) {
+          Text(c.trusted ? "桌面控制" : "打开或切换应用")
+            .font(.system(size: 13, weight: .semibold))
+          Text(c.trusted ? (c.canDrive ? "允许执行" : "仅预览") : (c.canOpenApps ? "已开启" : "仅预览"))
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(c.canDrive ? EMVColor.accent : EMVColor.secondary)
+            .foregroundStyle(desktopActive ? EMVColor.accent : EMVColor.secondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(
-              c.canDrive ? EMVColor.accent.opacity(0.11) : EMVColor.raised,
+              desktopActive ? EMVColor.accent.opacity(0.11) : EMVColor.raised,
               in: Capsule())
         }
+        Text(c.desktopTarget.isEmpty
+             ? "请在指令中指定应用"
+             : "默认目标 · \(c.desktopTarget)")
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(EMVColor.ink)
+          .lineLimit(1)
+          .truncationMode(.middle)
         Text(driveDetail)
-          .font(.system(size: 11.5))
+          .font(.system(size: 10.5))
           .foregroundStyle(EMVColor.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
       Spacer(minLength: 8)
-      Toggle("允许桌面控制", isOn: $c.canDrive)
-        .labelsHidden()
-        .toggleStyle(.switch)
-        .disabled(!c.trusted)
-        .onChange(of: c.canDrive) { _, _ in c.stop(silent: true) }
+      if c.trusted {
+        Toggle("允许桌面控制", isOn: $c.canDrive)
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .onChange(of: c.canDrive) { _, _ in c.stop(silent: true) }
+          .accessibilityLabel("允许桌面控制")
+          .accessibilityIdentifier("desktop.canDrive")
+          .help("允许执行或仅预览；本机会记住此选择")
+      } else {
+        Toggle("打开或切换应用", isOn: $c.canOpenApps)
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .onChange(of: c.canOpenApps) { _, _ in c.stop(silent: true) }
+          .accessibilityLabel("打开或切换应用")
+          .accessibilityIdentifier("desktop.canOpenApps")
+          .help("打开即可启动或切换应用，无须授权。关闭则仅预览")
+      }
     }
     .sectionSurface(padding: 12)
   }
 
+  private var desktopActive: Bool { c.trusted ? c.canDrive : c.canOpenApps }
+
   private var driveDetail: String {
     if !c.trusted {
-      return "需要辅助功能权限，桌面只显示指针。下方练习可独立使用。"
+      if c.canOpenApps {
+        return "只能启动或切换应用，不读取窗口。授权辅助功能后可管理窗口和点击控件。"
+      }
+      return "打开此开关即可启动或切换应用，无须授权。仅预览，不发送桌面事件。授权辅助功能后可管理窗口和点击控件。"
     }
     if c.canDrive {
-      return "可向当前前台应用发送事件，需审阅的操作先确认。移动鼠标或按 ⌃⌥Esc 停止。本机练习不受影响。"
+      return "结果以回答中的实际状态为准。本机会记住此选择。"
     }
-    return "桌面只预览指针，不发送事件。主界面练习不控制桌面，模型规划仍会发送指令和练习控件。"
+    return "仅预览，不发送桌面事件。本机会记住此选择。"
   }
 
   private var practice: some View {
@@ -662,12 +889,12 @@ struct Dashboard: View {
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 7) {
             Text("本机练习").font(.system(size: 14, weight: .semibold))
-            Text("不控制其他应用")
+            Text("独立区域 · 不影响其他应用")
               .font(.system(size: 10, weight: .medium))
               .foregroundStyle(EMVColor.secondary)
           }
-          Text("点击按钮，或说「点击增加」验证本机指令与指针")
-            .font(.system(size: 11.5))
+          Text("指令仅在 EMV 练习区运行；模型规划会发送指令和练习控件")
+            .font(.system(size: 11))
             .foregroundStyle(EMVColor.secondary)
         }
         Spacer(minLength: 8)
@@ -684,6 +911,23 @@ struct Dashboard: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(EMVColor.sunken, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+      }
+      HStack(spacing: 8) {
+        HStack(spacing: 8) {
+          Image(systemName: "keyboard")
+            .foregroundStyle(EMVColor.secondary)
+          TextField("本机练习，例如：点击增加", text: $text)
+            .textFieldStyle(.plain)
+            .onSubmit { run(false) }
+            .accessibilityIdentifier("practice.input")
+        }
+        .fieldSurface()
+        Button("运行练习") { run(false) }
+          .buttonStyle(EMVQuietButtonStyle())
+        Button("模型规划") { run(true) }
+          .buttonStyle(EMVQuietButtonStyle())
+          .disabled(!c.hasLLM)
+          .help(c.hasLLM ? "让 DeepSeek 规划这条指令，会发送指令和练习控件" : "请先在设置中配置 DeepSeek")
       }
       HStack(spacing: 8) {
         ForEach(0..<3, id: \.self) { index in
@@ -851,7 +1095,7 @@ struct Dashboard: View {
       HStack(alignment: .top, spacing: 16) {
         VStack(alignment: .leading, spacing: 5) {
           Text("模型与隐私").font(.system(size: 20, weight: .semibold))
-          Text("已配置只表示凭据已保存在本机，不代表服务已连接。语音识别会发送音频。桌面推理由共享开关启用，会发送指令、应用名和可见控件名称。主界面模型规划不受此开关限制，会发送指令和练习控件。")
+          Text("已配置只表示凭据已保存在本机，不代表服务已连接。语音识别会发送音频。问答只发送问题文字；桌面指令及可见控件共享由独立开关控制。练习模型规划会发送指令和练习控件。")
             .font(.system(size: 12))
             .foregroundStyle(EMVColor.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -898,6 +1142,54 @@ struct Dashboard: View {
               .padding(.horizontal, 10)
               .padding(.vertical, 7)
               .background(EMVColor.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+          }
+          .padding(.vertical, 12)
+      }
+      .sectionSurface()
+
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 10) {
+          Label("回答与显示", systemImage: "text.bubble")
+            .font(.system(size: 14, weight: .semibold))
+          Spacer(minLength: 8)
+        }
+        .padding(.bottom, 13)
+        Divider().overlay(EMVColor.line.opacity(0.75))
+        settingRow(
+          "屏幕回答浮窗",
+          detail: "在桌面其他 App 前显示 EMV 的真实理解与实时回答。只控制显示，不改变桌面执行权限。") {
+            Toggle("屏幕回答浮窗", isOn: $c.showReplyPanel)
+              .labelsHidden()
+              .toggleStyle(.switch)
+              .accessibilityIdentifier("settings.showReplyPanel")
+          }
+          .padding(.vertical, 12)
+        Divider().overlay(EMVColor.line.opacity(0.75))
+        settingRow(
+          "屏幕文字识别",
+          detail: "可选：“屏幕与系统音频录制”系统权限。仅明确指向或点击屏幕文字时，本机识别单个窗口，不录系统音频；普通控件无需此权限。") {
+            if c.screenGranted {
+              status(true, "已授权")
+            } else {
+              HStack(spacing: 8) {
+                status(false, "未授权")
+                Button("打开系统设置") {
+                  c.refresh()
+                  if !c.screenGranted { c.openScreenSettings() }
+                }
+                .buttonStyle(EMVQuietButtonStyle())
+              }
+            }
+          }
+          .padding(.vertical, 12)
+        Divider().overlay(EMVColor.line.opacity(0.75))
+        settingRow(
+          "允许 DeepSeek 回答问题",
+          detail: "问答只发送问题文字。桌面指令及可见控件共享仍由“共享推理上下文”独立控制；练习模型规划仍会发送指令和练习控件。边听边规划也仍按自身开关工作。") {
+            Toggle("允许 DeepSeek 回答问题", isOn: $c.allowAnswers)
+              .labelsHidden()
+              .toggleStyle(.switch)
+              .accessibilityIdentifier("settings.allowAnswers")
           }
           .padding(.vertical, 12)
       }

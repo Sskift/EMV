@@ -1,0 +1,219 @@
+// swift-format-ignore-file: AlwaysUseLowerCamelCase
+// The stubs intentionally match macOS C symbol names.
+import Foundation
+
+/// Minimal in-memory equivalents of the macOS symbols Desktop.swift imports.
+/// Nothing here can discover a process, request TCC, or send an OS event.
+final class AXUIElement: NSObject {
+  let name: String
+  var attributes: [String: AnyObject] = [:]
+  var actions = ["AXPress"]
+
+  init(_ name: String, role: String) {
+    self.name = name
+    super.init()
+    attributes = [
+      "AXRole": role as NSString, "AXTitle": name as NSString, "AXEnabled": NSNumber(value: true),
+      "AXPosition": NSValue(point: CGPoint(x: 10, y: 20)),
+      "AXSize": NSValue(size: CGSize(width: 100, height: 30)),
+    ]
+  }
+
+  subscript(key: String) -> AnyObject? {
+    get { attributes[key] }
+    set { attributes[key] = newValue }
+  }
+}
+
+enum AXError { case success, attributeUnsupported, notImplemented, cannotComplete }
+enum AXValueType { case cgPoint, cgSize }
+typealias AXValue = NSValue
+
+final class Fixture {
+  static var current = Fixture()
+  static let pid: pid_t = .max
+
+  let root = AXUIElement("Application", role: "AXApplication")
+  let a = AXUIElement("A", role: "AXWindow")
+  let b = AXUIElement("B", role: "AXWindow")
+  let fieldA = AXUIElement("Editor A", role: "AXTextArea")
+  let fieldB = AXUIElement("Editor B", role: "AXTextArea")
+  let button = AXUIElement("Next", role: "AXButton")
+  let sheet = AXUIElement("Save", role: "AXSheet")
+  var hit: AXUIElement?
+  var front = true
+  var trusted = true
+  var secure = false
+  var writable = true
+  var settableResult = AXError.success
+  var writeResult = AXError.success
+  var pressResult = AXError.success
+  var events: [String] = []
+  var batches: [[UniChar]] = []
+  var inspectWritable: (() -> Void)?
+  var inspectActions: (() -> Void)?
+  var inspectHit: (() -> Void)?
+  var afterBatch: (() -> Void)?
+
+  init() {
+    root["AXFocusedWindow"] = b
+    root["AXFocusedUIElement"] = fieldB
+    b["AXSize"] = NSValue(size: CGSize(width: 500, height: 350))
+    b["AXChildren"] = [button, fieldB] as NSArray
+    fieldB["AXWindow"] = b
+    fieldB["AXTopLevelUIElement"] = b
+    fieldA["AXWindow"] = a
+    fieldA["AXTopLevelUIElement"] = a
+    button["AXWindow"] = b
+    hit = button
+  }
+
+  var scene: Scene {
+    Scene(pid: Self.pid, app: "Editor", bundle: "fixture", window: b, requiredTitle: "B")
+  }
+
+  static func reset() -> Fixture {
+    current = Fixture()
+    return current
+  }
+}
+
+struct NSRunningApplication {
+  let processIdentifier = Fixture.pid
+  let localizedName: String? = "Editor"
+  let bundleIdentifier: String? = "fixture"
+}
+
+enum NSWorkspace {
+  static let shared = Workspace()
+  struct Workspace {
+    var frontmostApplication: NSRunningApplication? {
+      Fixture.current.front ? NSRunningApplication() : nil
+    }
+  }
+}
+
+func AXIsProcessTrusted() -> Bool { Fixture.current.trusted }
+func IsSecureEventInputEnabled() -> Bool { Fixture.current.secure }
+func AXUIElementCreateApplication(_ pid: pid_t) -> AXUIElement {
+  precondition(pid == Fixture.pid)
+  return Fixture.current.root
+}
+func AXUIElementCreateSystemWide() -> AXUIElement { Fixture.current.root }
+func AXUIElementSetMessagingTimeout(_ node: AXUIElement, _ timeout: Float) {}
+func AXUIElementGetTypeID() -> CFTypeID { CFGetTypeID(Fixture.current.root) }
+func AXValueGetTypeID() -> CFTypeID { CFGetTypeID(NSValue(point: .zero)) }
+func AXValueGetValue(_ v: AXValue, _ type: AXValueType, _ point: inout CGPoint) -> Bool {
+  point = v.pointValue
+  return true
+}
+func AXValueGetValue(_ v: AXValue, _ type: AXValueType, _ size: inout CGSize) -> Bool {
+  size = v.sizeValue
+  return true
+}
+func AXUIElementCopyAttributeValue(
+  _ node: AXUIElement, _ key: CFString, _ output: inout CFTypeRef?
+) -> AXError {
+  output = node[key as String]
+  return output == nil ? .attributeUnsupported : .success
+}
+func AXUIElementCopyMultipleAttributeValues(
+  _ node: AXUIElement, _ keys: CFArray, _ options: [Int], _ output: inout CFArray?
+) -> AXError {
+  output = (keys as! [String]).map { node[$0] ?? NSNull() } as CFArray
+  return .success
+}
+func AXUIElementIsAttributeSettable(
+  _ node: AXUIElement, _ key: CFString, _ writable: inout DarwinBoolean
+) -> AXError {
+  let fixture = Fixture.current
+  fixture.inspectWritable?()
+  writable = DarwinBoolean(fixture.writable)
+  return fixture.settableResult
+}
+func AXUIElementSetAttributeValue(_ node: AXUIElement, _ key: CFString, _ value: CFTypeRef)
+  -> AXError
+{
+  let fixture = Fixture.current
+  fixture.events.append("\(key):\(node.name)")
+  return fixture.writeResult
+}
+func AXUIElementCopyActionNames(_ node: AXUIElement, _ names: inout CFArray?) -> AXError {
+  Fixture.current.inspectActions?()
+  names = node.actions as CFArray
+  return .success
+}
+func AXUIElementPerformAction(_ node: AXUIElement, _ action: CFString) -> AXError {
+  Fixture.current.events.append("\(action):\(node.name)")
+  return Fixture.current.pressResult
+}
+func AXUIElementCopyElementAtPosition(
+  _ system: AXUIElement, _ x: Float, _ y: Float, _ hit: inout AXUIElement?
+) -> AXError {
+  Fixture.current.inspectHit?()
+  hit = Fixture.current.hit
+  return .success
+}
+
+let kVK_ANSI_LeftBracket = 1
+let kVK_ANSI_RightBracket = 2
+let kVK_Tab = 3
+let kVK_ANSI_T = 4
+let kVK_ANSI_L = 5
+let kVK_ANSI_F = 6
+let kVK_UpArrow = 7
+let kVK_DownArrow = 8
+let kVK_ANSI_Equal = 9
+let kVK_ANSI_Minus = 10
+let kVK_ANSI_C = 11
+let kVK_ANSI_A = 12
+let kVK_Escape = 13
+typealias CGKeyCode = UInt16
+enum CGEventType: String { case leftMouseDown, leftMouseUp }
+enum CGEventField { case mouseEventClickState, eventSourceUserData }
+enum CGMouseButton { case left }
+enum CGScrollEventUnit { case pixel }
+struct CGEventFlags: OptionSet {
+  let rawValue: Int
+  static let maskCommand = Self(rawValue: 1)
+  static let maskControl = Self(rawValue: 2)
+  static let maskShift = Self(rawValue: 4)
+}
+final class CGEvent {
+  var flags: CGEventFlags = []
+  var location = CGPoint.zero
+  var tag: Int64?
+  let name: String
+  var unicode = [UniChar]()
+  init?(keyboardEventSource: AnyObject?, virtualKey: CGKeyCode, keyDown: Bool) {
+    name = keyDown ? "keyDown" : "keyUp"
+  }
+  init?(
+    scrollWheelEvent2Source: AnyObject?, units: CGScrollEventUnit, wheelCount: Int, wheel1: Int32,
+    wheel2: Int32, wheel3: Int32
+  ) {
+    name = "scroll"
+  }
+  init?(
+    mouseEventSource: AnyObject?, mouseType: CGEventType, mouseCursorPosition: CGPoint,
+    mouseButton: CGMouseButton
+  ) {
+    name = mouseType.rawValue
+  }
+  func setIntegerValueField(_ field: CGEventField, value: Int64) {
+    if field == .eventSourceUserData { tag = value }
+  }
+  func keyboardSetUnicodeString(stringLength: Int, unicodeString: [UniChar]) {
+    precondition(unicodeString.count == stringLength)
+    unicode = unicodeString
+  }
+  func postToPid(_ pid: pid_t) {
+    precondition(pid == Fixture.pid && tag == Desktop.tag)
+    let fixture = Fixture.current
+    fixture.events.append(name)
+    if !unicode.isEmpty && name == "keyUp" {
+      fixture.batches.append(unicode)
+      fixture.afterBatch?()
+    }
+  }
+}

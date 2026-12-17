@@ -1,0 +1,768 @@
+import AppKit
+import ApplicationServices
+import VoiceCore
+
+/// The UI owns permission prompts, preview and confirmation. AX calls may block
+/// if a target application is busy, so none of them run on the UI thread.
+enum WindowActions {
+  typealias Kind = WindowOperation
+  typealias Plan = WindowPlan<AXUIElement>
+
+  struct Result: Sendable {
+    let message: String
+    let sent: Double?
+    let completed: Int
+    let total: Int
+    var interrupted = false
+    var success: Bool { !interrupted && completed == total }
+  }
+
+  static func runningApplication(named name: String) async throws -> pid_t {
+    try await offMain {
+      guard let pid = try WindowOwner.match(name, among: WindowOwner.running())?.pid else {
+        throw Problem("没有找到运行中的指定应用。")
+      }
+      return pid
+    }
+  }
+
+  /// Read-only selection for a follow-up control operation. Callers must
+  /// compare this identity to the .focus plan and to the newly scanned scene.
+  static func actionWindow(
+    pid: pid_t, title: String? = nil, anchor: WindowAnchor<AXUIElement>? = nil
+  ) async throws -> AXUIElement {
+    struct Reference: @unchecked Sendable { let element: AXUIElement }
+    return try await offMain {
+      let driver = MacWindows()
+      guard let owner = driver.running.first(where: { $0.pid == pid }) else {
+        throw Problem("目标应用已变化。")
+      }
+      let windows = try driver.snapshot(owner)
+      return Reference(
+        element: try windows.actionWindow(
+          title: title, foreground: pid == driver.front, anchor: anchor))
+    }.element
+  }
+
+  static func prepare(
+    _ kind: Kind, app: String?, title: String? = nil, frontPID: pid_t?,
+    anchor: WindowAnchor<AXUIElement>? = nil
+  ) async throws -> Plan {
+    try await offMain {
+      try WindowPlan.prepare(
+        kind, app: app, title: title, frontPID: frontPID, anchor: anchor, using: MacWindows())
+    }
+  }
+
+  static func execute(_ plan: Plan, confirmed: Bool) async throws -> Result {
+    try await offMain {
+      try await plan.execute(confirmed: confirmed, using: MacWindows())
+    }
+  }
+
+  private static func offMain<T: Sendable>(_ work: @escaping @Sendable () async throws -> T)
+    async throws -> T
+  {
+    let task = Task.detached(priority: .userInitiated) {
+      try Task.checkCancellation()
+      return try await work()
+    }
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+}
+
+struct WindowOwner: Equatable {
+  let pid: pid_t?
+  let name: String
+  let bundle: String?
+  let url: URL?
+  let launch: Date?
+  var instance: NSRunningApplication?
+  var fileID: UInt64?
+
+  // These surfaces can advertise themselves as regular foreground apps.
+  // Never treat an OS permission prompt as the previous document or let a
+  // spoken control name target the authentication UI.
+  static func canTarget(_ bundle: String?) -> Bool {
+    switch bundle?.lowercased() {
+    case "com.apple.usernotificationcenter", "com.apple.securityagent",
+      "com.apple.authorizationhost", "com.apple.localauthentication.uiagent",
+      "com.apple.coreauthui", "com.apple.loginwindow", "com.apple.screensaver.engine",
+      "com.apple.systemuiserver", "com.apple.tcc", "io.github.sskift.emv":
+      return false
+    default: return true
+    }
+  }
+
+  static func running() -> [Self] {
+    NSWorkspace.shared.runningApplications.compactMap { app in
+      guard app.activationPolicy == .regular, !app.isTerminated, app.processIdentifier > 0,
+        app.processIdentifier != getpid(), canTarget(app.bundleIdentifier),
+        let name = app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent
+      else { return nil }
+      return Self(
+        pid: app.processIdentifier, name: name, bundle: app.bundleIdentifier,
+        url: app.bundleURL, launch: app.launchDate, instance: app)
+    }
+  }
+
+  static func key(_ name: String) -> String {
+    let normalized = name.folding(options: [.widthInsensitive, .caseInsensitive], locale: nil)
+      .filter { !$0.isWhitespace }
+    return normalized.hasSuffix(".app") ? String(normalized.dropLast(4)) : normalized
+  }
+
+  static let aliases = [
+    "chrome": "com.google.Chrome", "googlechrome": "com.google.Chrome",
+    "谷歌浏览器": "com.google.Chrome", "谷歌chrome": "com.google.Chrome",
+    "谷歌chrome浏览器": "com.google.Chrome", "chrome浏览器": "com.google.Chrome",
+    "safari": "com.apple.Safari", "safari浏览器": "com.apple.Safari",
+    "finder": "com.apple.finder", "访达": "com.apple.finder",
+    "textedit": "com.apple.TextEdit", "文本编辑": "com.apple.TextEdit", "文本编辑器": "com.apple.TextEdit",
+    "计算器": "com.apple.calculator", "calculator": "com.apple.calculator",
+    "时钟": "com.apple.clock", "clock": "com.apple.clock",
+    "词典": "com.apple.Dictionary", "字典": "com.apple.Dictionary",
+    "dictionary": "com.apple.Dictionary",
+    "备忘录": "com.apple.Notes",
+    "预览": "com.apple.Preview", "终端": "com.apple.Terminal",
+    "系统设置": "com.apple.systempreferences", "系统偏好设置": "com.apple.systempreferences",
+    "edge": "com.microsoft.edgemac", "微软浏览器": "com.microsoft.edgemac",
+    "firefox": "org.mozilla.firefox", "火狐浏览器": "org.mozilla.firefox",
+  ]
+
+  static func match(_ name: String, among apps: [Self]) throws -> Self? {
+    let wanted = key(name)
+    let identifier = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !wanted.isEmpty, !wanted.contains("/"), !wanted.contains(":") else {
+      throw Problem("请明确说出应用名称。")
+    }
+    let matches = apps.filter { app in
+      guard canTarget(app.bundle) else { return false }
+      if let bundle = aliases[wanted] {
+        return app.bundle?.caseInsensitiveCompare(bundle) == .orderedSame
+      }
+      return key(app.name) == wanted || app.url.map { key($0.lastPathComponent) } == wanted
+        || app.bundle?.caseInsensitiveCompare(identifier) == .orderedSame
+    }
+    guard matches.count <= 1 else { throw Problem("找到多个同名应用或实例，无法唯一确定目标。") }
+    return matches.first
+  }
+}
+
+struct ManagedWindow<ID: Hashable> {
+  let id: ID
+  let title: String
+  var frame: CGRect?
+  var minimized: Bool?
+  var fullscreen: Bool?
+  var closable = true
+
+  var label: String {
+    if title.isEmpty { return "未命名" }
+    guard !ScreenText.isPrivate(title), title.rangeOfCharacter(from: .controlCharacters) == nil,
+      !["/Users/", "无痕", "私密", "机密", "incognito", "token", "private browsing"]
+        .contains(where: title.localizedCaseInsensitiveContains)
+    else { return "标题已隐藏" }
+    return String(title.prefix(24)) + (title.count > 24 ? "…" : "")
+  }
+}
+
+/// A background application is otherwise ambiguous if it has several windows.
+/// Only the last document observed before a request in the dashboard may be
+/// picked implicitly. A change in focus, identity, or title invalidates it.
+struct WindowAnchor<ID: Hashable>: @unchecked Sendable {
+  let id: ID
+  let title: String
+}
+
+struct WindowSnapshot<ID: Hashable> {
+  var items: [ManagedWindow<ID>]
+  var focused: ID?
+  var modal = false
+
+  func find(_ id: ID?) -> ManagedWindow<ID>? { items.first { $0.id == id } }
+
+  func matches(_ expected: [ID: String]) -> Bool {
+    var remaining = expected
+    return items.count == expected.count
+      && items.allSatisfy { remaining.removeValue(forKey: $0.id) == $0.title }
+  }
+
+  func actionWindow(title: String?, foreground: Bool, anchor: WindowAnchor<ID>? = nil) throws -> ID
+  {
+    guard let item = try select(.focus, title: title, foreground: foreground, anchor: anchor).first
+    else {
+      throw Problem("无法确定目标窗口。")
+    }
+    if title == nil {
+      if item.minimized == true { throw Problem("窗口已最小化，请先恢复或指定窗口标题。") }
+      if foreground && focused != item.id { throw Problem("请先切到要操作的窗口。") }
+    }
+    return item.id
+  }
+
+  func select(
+    _ kind: WindowOperation, title: String?, foreground: Bool, anchor: WindowAnchor<ID>? = nil
+  ) throws -> [ManagedWindow<ID>] {
+    if let anchor {
+      guard title == nil, ![.list, .closeAll, .activate, .restore].contains(kind),
+        !modal, focused == anchor.id, let captured = find(anchor.id),
+        captured.title == anchor.title, captured.minimized != true
+      else { throw Problem("先前使用的窗口或文档已经变化，请重新指定目标。") }
+      if kind != .next && kind != .previous { return [captured] }
+    }
+    if kind == .list { return items }
+    guard !modal else { throw Problem("应用有对话框，请先处理后再试。") }
+    guard !items.isEmpty else { throw Problem("这个应用没有可操作的普通窗口。") }
+    if let title {
+      let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !text.isEmpty, ![.closeAll, .next, .previous].contains(kind) else {
+        throw Problem("请明确指定一个窗口或全部窗口。")
+      }
+      let matches = items.filter {
+        $0.title.range(of: text, options: [.caseInsensitive, .widthInsensitive]) != nil
+      }
+      guard !matches.isEmpty else { throw Problem("没有找到标题符合的窗口。") }
+      guard matches.count == 1 else { throw Problem("多个窗口的标题符合，请补充标题。") }
+      return matches
+    }
+    if kind == .closeAll { return items }
+    if kind == .next || kind == .previous {
+      // AXWindows is often ordered by recency. Use a stable order so repeatedly
+      // asking for "next" can reach a third window, even with identical titles.
+      let cycle = items.sorted {
+        $0.title == $1.title ? $0.id.hashValue < $1.id.hashValue : $0.title < $1.title
+      }
+      guard cycle.count > 1, let i = cycle.firstIndex(where: { $0.id == focused }) else {
+        throw Problem("没有可切换的其他窗口，请指定标题。")
+      }
+      return [cycle[(i + (kind == .next ? 1 : cycle.count - 1)) % cycle.count]]
+    }
+    if items.count == 1 { return items }
+    if kind == .restore {
+      if foreground, let focused = find(focused), focused.fullscreen == true { return [focused] }
+      let mini = items.filter { $0.minimized == true }
+      if mini.count == 1 { return mini }
+      if mini.count > 1 { throw Problem("有多个已最小化的窗口，请指定标题。") }
+    }
+    guard foreground, let item = find(focused) else {
+      throw Problem("应用有多个窗口，请指定标题或先切到目标窗口。")
+    }
+    return [item]
+  }
+}
+
+/// A driver separates the AX boundary from selection and verification. Tests
+/// use plain identifiers and cannot reach a real process or request permission.
+protocol WindowDriver {
+  associatedtype ID: Hashable
+  var running: [WindowOwner] { get }
+  var front: pid_t? { get }
+  func isCurrent(_ owner: WindowOwner) -> Bool
+  func installed(named: String) throws -> WindowOwner?
+  func snapshot(_ owner: WindowOwner) throws -> WindowSnapshot<ID>
+  func activate(_ owner: WindowOwner, markSent: () throws -> Void) async throws -> pid_t
+  func send(
+    _ kind: WindowOperation, to item: ManagedWindow<ID>, in owner: WindowOwner,
+    markSent: () throws -> Void
+  ) throws
+}
+
+/// The plan carries an immutable snapshot across the UI confirmation. Copies
+/// share one claim, so two completion callbacks cannot repeat a toggle/close.
+struct WindowPlan<ID: Hashable>: @unchecked Sendable {
+  let kind: WindowOperation
+  let summary: String
+  let owner: WindowOwner
+  private let before: WindowSnapshot<ID>
+  private let targets: [ManagedWindow<ID>]
+  private let needsFront: Bool
+  private let tracksFocus: Bool
+  private let requestedApp: String?
+  private let requestedTitle: String?
+  private let created = Latency.now()
+  private let gate = Gate()
+  var appName: String { owner.name }
+  var pid: pid_t? { owner.pid }
+  var focusedWindow: ID? { before.focused }
+  var targetWindow: ID? { kind != .list && targets.count == 1 ? targets.first?.id : nil }
+  var count: Int { kind == .activate ? 1 : targets.count }
+  var targetRect: CGRect? { kind == .list ? nil : targets.first?.frame }
+  var requiresConfirmation: Bool { kind == .close || kind == .closeAll }
+
+  private final class Gate {
+    private let lock = NSLock()
+    private var used = false
+    func claim() -> Bool {
+      lock.withLock {
+        guard !used else { return false }
+        used = true
+        return true
+      }
+    }
+  }
+
+  static func prepare<D: WindowDriver>(
+    _ kind: WindowOperation, app: String?, title: String?, frontPID: pid_t?,
+    anchor: WindowAnchor<ID>? = nil, using driver: D
+  ) throws -> Self where D.ID == ID {
+    try Task.checkCancellation()
+    let owner: WindowOwner
+    if let app {
+      if let found = try WindowOwner.match(app, among: driver.running) {
+        owner = found
+      } else if kind == .activate, let installed = try driver.installed(named: app) {
+        owner = installed
+      } else {
+        if [.close, .closeAll].contains(kind) { throw Problem("指定应用没有运行，无需关闭窗口。") }
+        throw Problem(kind == .activate ? "没有找到已安装的指定应用。" : "指定应用未运行，请先打开。")
+      }
+    } else {
+      guard kind != .closeAll, let frontPID, frontPID == driver.front,
+        let found = driver.running.first(where: { $0.pid == frontPID })
+      else { throw Problem("请指定目标应用，或切到要操作的窗口。") }
+      owner = found
+    }
+    let foreground = owner.pid == driver.front
+    let before: WindowSnapshot<ID>
+    let selected: [ManagedWindow<ID>]
+    if kind == .activate {
+      guard title == nil, anchor == nil else { throw Problem("要切换到窗口，请明确说出窗口标题。") }
+      before = WindowSnapshot(items: [])
+      selected = []
+    } else {
+      before = try driver.snapshot(owner)
+      guard Set(before.items.map(\.id)).count == before.items.count else {
+        throw Problem("窗口身份不唯一，已停止操作。")
+      }
+      selected = try before.select(kind, title: title, foreground: foreground, anchor: anchor)
+    }
+    if (kind == .close || kind == .closeAll) && !selected.allSatisfy(\.closable) {
+      throw Problem("有窗口不支持关闭或正在等待确认，未关闭任何窗口。")
+    }
+    let name = owner.name
+    let item = selected.first
+    let target = name + (item.map { "「\($0.label)」" } ?? "")
+    let summary: String
+    switch kind {
+    case .activate: summary = "打开或切换到 \(name)"
+    case .focus, .next, .previous: summary = "切换到 \(target)"
+    case .minimize: summary = "最小化 \(target)"
+    case .restore: summary = "恢复 \(target)"
+    case .zoom: summary = "切换 \(target) 的窗口缩放"
+    case .fullscreen: summary = "让 \(target) 进入全屏"
+    case .close: summary = "关闭 \(target) 的窗口"
+    case .closeAll: summary = "关闭 \(name) 的全部 \(selected.count) 个普通窗口"
+    case .list:
+      let names = selected.prefix(5).map { "「\($0.label)」" }.joined(separator: "、")
+      summary =
+        "\(name) 有 \(selected.count) 个普通窗口" + (names.isEmpty ? "" : "，" + names)
+        + (selected.count > 5 ? " 等" : "") + (before.modal ? "，另有对话框待处理" : "")
+    }
+    let currentWindow = title == nil && foreground && ![.activate, .list, .closeAll].contains(kind)
+    return Self(
+      kind: kind, summary: summary, owner: owner, before: before, targets: selected,
+      needsFront: app == nil || currentWindow,
+      tracksFocus: anchor != nil || app == nil || currentWindow,
+      requestedApp: app, requestedTitle: title)
+  }
+
+  func execute<D: WindowDriver>(confirmed: Bool, using driver: D, verifyMS: Double = 900)
+    async throws -> WindowActions.Result where D.ID == ID
+  {
+    try Task.checkCancellation()
+    guard !requiresConfirmation || confirmed else { throw Problem("请先确认要关闭的窗口。") }
+    guard Latency.now() - created < 30_000, gate.claim() else {
+      throw Problem("这次窗口操作已执行或确认超时，请重新发出指令。")
+    }
+    if kind == .list { return .init(message: summary, sent: nil, completed: count, total: count) }
+    var sent: Double?
+    var completed = 0
+    var pending = Dictionary(uniqueKeysWithValues: before.items.map { ($0.id, $0.title) })
+    func markSent() throws {
+      // Button and window reads can block. Re-check immediately before
+      // each native mutation.
+      try Task.checkCancellation()
+      guard !needsFront || driver.front == pid else { throw Problem("前台应用已切换，已停止操作。") }
+      if sent == nil { sent = Latency.now() }
+    }
+    do {
+      if kind == .activate {
+        if owner.pid != nil {
+          try validateOwner(using: driver)
+        } else if let bundle = owner.bundle,
+          try WindowOwner.match(bundle, among: driver.running) != nil
+        {
+          throw Problem("应用的运行状态已变化，请重新发出指令。")
+        }
+        try Task.checkCancellation()
+        let pid = try await driver.activate(owner, markSent: markSent)
+        try await verify(within: max(verifyMS, 2_000)) { driver.front == pid }
+        completed = 1
+      } else {
+        for target in targets {
+          try Task.checkCancellation()
+          try validateOwner(using: driver)
+          let current = try driver.snapshot(owner)
+          guard !current.modal else { throw Problem("请先处理应用的对话框。") }
+          guard let item = current.find(target.id), item.title == target.title,
+            current.matches(pending),
+            !(tracksFocus && completed == 0 && current.focused != before.focused)
+          else { throw Problem("窗口或标题已变化，请重新发出指令。") }
+          if requiresConfirmation
+            && (!item.closable || (kind == .closeAll && !current.items.allSatisfy(\.closable)))
+          {
+            throw Problem("有窗口已不允许关闭。")
+          }
+          if try alreadyDone(item, focused: driver.front == pid && current.focused == item.id) {
+            return .init(message: "窗口已经处于所需状态。", sent: nil, completed: 1, total: 1)
+          }
+          try Task.checkCancellation()
+          try driver.send(kind, to: item, in: owner, markSent: markSent)
+          var changed = false
+          pending.removeValue(forKey: item.id)
+          let duration =
+            kind == .fullscreen || item.fullscreen == true ? max(verifyMS, 1800) : verifyMS
+          try await verify(within: duration) {
+            guard driver.isCurrent(owner) else {
+              throw Problem("应用已结束或进程已变化，无法核实结果。")
+            }
+            let after = try driver.snapshot(owner)
+            guard !after.modal else { throw Problem("应用正在等待确认，请手动处理对话框。") }
+            if requiresConfirmation && after.find(item.id) == nil {
+              changed = !after.matches(pending)
+              return true
+            }
+            guard let observed = after.find(item.id) else { throw Problem("窗口已变化，无法核实结果。") }
+            switch kind {
+            case .close, .closeAll: return false
+            case .zoom: return observed.frame != nil && observed.frame != item.frame
+            case .focus, .next, .previous:
+              // Browsers and tabbed editors may retain the same AXWindow
+              // across document changes. A matching handle alone is unsafe.
+              guard observed.title == item.title else { throw Problem("切换时窗口标题已变化，请重新指定目标。") }
+              if let requestedTitle,
+                try after.actionWindow(title: requestedTitle, foreground: true) != item.id
+              {
+                throw Problem("窗口标题已变化，无法核实目标。")
+              }
+              return driver.front == pid && after.focused == item.id && observed.minimized != true
+            case .minimize: return observed.minimized == true
+            case .restore:
+              return item.minimized == true
+                ? observed.minimized == false : observed.fullscreen == false
+            case .fullscreen: return observed.fullscreen == true
+            default: return false
+            }
+          }
+          completed += 1
+          if changed { throw Problem("窗口列表另有变化，未继续操作。") }
+        }
+      }
+      let message =
+        kind == .activate
+        ? "已激活 \(owner.name)。" : "已" + summary
+      return .init(message: message, sent: sent, completed: completed, total: count)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      guard let sent else { throw error }
+      let progress = requiresConfirmation ? "已核实关闭 \(completed)/\(count) 个窗口。" : ""
+      return .init(
+        message: progress + error.localizedDescription, sent: sent, completed: completed,
+        total: count,
+        interrupted: true)
+    }
+  }
+
+  private func validateOwner<D: WindowDriver>(using driver: D) throws {
+    if let requestedApp, requiresConfirmation || kind == .activate {
+      guard try WindowOwner.match(requestedApp, among: driver.running) == owner else {
+        throw Problem("目标应用实例已变化，未继续操作。")
+      }
+    }
+    guard driver.isCurrent(owner), !needsFront || driver.front == pid else {
+      throw Problem("应用已切换或进程已变化，未继续操作。")
+    }
+  }
+
+  private func alreadyDone(_ item: ManagedWindow<ID>, focused: Bool) throws -> Bool {
+    switch kind {
+    case .focus, .next, .previous: return focused && item.minimized != true
+    case .minimize: return item.minimized == true
+    case .restore: return item.minimized == false && item.fullscreen == false
+    case .fullscreen: return item.fullscreen == true
+    case .zoom:
+      guard item.frame != nil else { throw Problem("无法核对缩放前的窗口尺寸。") }
+      return false
+    default: return false
+    }
+  }
+
+  private func verify(within ms: Double, _ observed: () throws -> Bool) async throws {
+    let deadline = Latency.now() + ms
+    repeat {
+      try Task.checkCancellation()
+      do {
+        if try observed() { return }
+      } catch is WindowReadInProgress {
+        // A just-closed window can disappear between AXWindows and its
+        // attributes. Retry only the observation, never the mutation.
+      }
+      if Latency.now() >= deadline { break }
+      try await Task.sleep(nanoseconds: 24_000_000)
+    } while true
+    throw Problem("尚未核实操作结果，已停止且不会重复发送。")
+  }
+}
+
+struct WindowReadInProgress: LocalizedError {
+  var errorDescription: String? { "窗口正在变化或应用未及时响应，请稍后重试。" }
+}
+
+private struct MacWindows: WindowDriver {
+  typealias ID = AXUIElement
+  var running: [WindowOwner] { WindowOwner.running() }
+  var front: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+
+  // NSRunningApplication equality includes process identity, even for apps
+  // whose launch dates are unavailable or when the OS has reused their PID.
+  func isCurrent(_ owner: WindowOwner) -> Bool {
+    guard let app = owner.instance, let pid = owner.pid, !app.isTerminated,
+      app.processIdentifier == pid, let current = NSRunningApplication(processIdentifier: pid)
+    else { return false }
+    return app.isEqual(current)
+  }
+
+  private func application(at url: URL) -> WindowOwner? {
+    let path = url.resolvingSymlinksInPath().standardizedFileURL
+    let files = FileManager.default
+    guard path.isFileURL, path.pathExtension.lowercased() == "app",
+      let bundle = Bundle(url: path), let identifier = bundle.bundleIdentifier,
+      identifier != Bundle.main.bundleIdentifier, WindowOwner.canTarget(identifier),
+      let info = bundle.infoDictionary, info["CFBundlePackageType"] as? String == "APPL",
+      (info["LSUIElement"] as? NSNumber)?.boolValue != true,
+      (info["LSBackgroundOnly"] as? NSNumber)?.boolValue != true,
+      let executable = bundle.executableURL, files.isExecutableFile(atPath: executable.path),
+      let attrs = try? files.attributesOfItem(atPath: path.path),
+      let file = attrs[.systemFileNumber] as? NSNumber
+    else { return nil }
+    return WindowOwner(
+      pid: nil, name: files.displayName(atPath: path.path), bundle: identifier,
+      url: path, launch: nil, fileID: file.uint64Value)
+  }
+
+  func installed(named name: String) throws -> WindowOwner? {
+    let wanted = WindowOwner.key(name)
+    let bundle = WindowOwner.aliases[wanted] ?? (wanted.contains(".") ? name : nil)
+    if let bundle {
+      let urls = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: bundle)
+      let apps = Set(urls.map { $0.resolvingSymlinksInPath() }).compactMap(application)
+      if let found = try WindowOwner.match(name, among: apps) { return found }
+      if WindowOwner.aliases[wanted] != nil { return nil }
+    }
+    // Resolve names locally. Never interpret spoken text as a path, URL,
+    // executable, or command. Utilities and nested app folders are included.
+    let files = FileManager.default
+    let roots =
+      files.urls(
+        for: .applicationDirectory, in: [.localDomainMask, .systemDomainMask, .userDomainMask])
+      + [URL(fileURLWithPath: "/System/Library/CoreServices/Applications")]
+    var matches: [URL: WindowOwner] = [:]
+    for root in roots {
+      guard
+        let entries = files.enumerator(
+          at: root, includingPropertiesForKeys: nil,
+          options: [.skipsHiddenFiles, .skipsPackageDescendants])
+      else { continue }
+      for case let url as URL in entries {
+        try Task.checkCancellation()
+        if entries.level >= 3 { entries.skipDescendants() }
+        guard url.pathExtension.lowercased() == "app",
+          WindowOwner.key(url.lastPathComponent) == wanted
+            || WindowOwner.key(files.displayName(atPath: url.path)) == wanted,
+          let app = application(at: url), let path = app.url
+        else { continue }
+        matches[path] = app
+      }
+    }
+    return try WindowOwner.match(name, among: Array(matches.values))
+  }
+
+  func activate(_ owner: WindowOwner, markSent: () throws -> Void) async throws -> pid_t {
+    try Task.checkCancellation()
+    if let pid = owner.pid {
+      try bringForward(owner, markSent: markSent)
+      return pid
+    }
+    guard let url = owner.url, application(at: url) == owner else {
+      throw Problem("应用已变化，未打开。")
+    }
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = true
+    config.createsNewApplicationInstance = false
+    config.promptsUserIfNeeded = false
+    try Task.checkCancellation()
+    try markSent()
+    guard let app = try? await NSWorkspace.shared.openApplication(at: url, configuration: config),
+      app.bundleIdentifier == owner.bundle,
+      app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL == url,
+      !app.isTerminated, app.processIdentifier > 0
+    else { throw Problem("系统未能核实指定应用的启动结果。") }
+    return app.processIdentifier
+  }
+
+  private func bringForward(_ owner: WindowOwner, markSent: () throws -> Void) throws {
+    try Task.checkCancellation()
+    guard isCurrent(owner), let app = owner.instance else { throw Problem("目标应用已变化。") }
+    if app.isHidden {
+      try markSent()
+      _ = app.unhide()
+    }
+    try Task.checkCancellation()
+    if !app.isActive {
+      try markSent()
+      guard app.activate(options: []) else { throw Problem("应用未能切换到前台。") }
+    }
+  }
+
+  private func attributes(_ node: ID, _ names: [String]) throws -> [AnyObject] {
+    try Task.checkCancellation()
+    AXUIElementSetMessagingTimeout(node, 0.12)
+    var values: CFArray?
+    let status = AXUIElementCopyMultipleAttributeValues(node, names as CFArray, [], &values)
+    if status == .invalidUIElement || status == .cannotComplete { throw WindowReadInProgress() }
+    guard status == .success, let fields = values as? [AnyObject], fields.count == names.count
+    else { throw Problem("应用未能及时返回窗口信息，已停止操作。") }
+    return fields
+  }
+
+  private func element(_ object: AnyObject) -> ID? {
+    guard CFGetTypeID(object) == AXUIElementGetTypeID() else { return nil }
+    return (object as! ID)
+  }
+
+  private func belongs(_ node: ID, to owner: WindowOwner) -> Bool {
+    var pid: pid_t = 0
+    return AXUIElementGetPid(node, &pid) == .success && pid == owner.pid
+  }
+
+  private func frame(_ position: AnyObject, _ size: AnyObject) -> CGRect? {
+    var p = CGPoint.zero
+    var s = CGSize.zero
+    guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+      AXValueGetValue(position as! AXValue, .cgPoint, &p),
+      AXValueGetValue(size as! AXValue, .cgSize, &s), p.x.isFinite, p.y.isFinite,
+      s.width.isFinite, s.height.isFinite, s.width > 1, s.height > 1
+    else { return nil }
+    return CGRect(origin: p, size: s)
+  }
+
+  func snapshot(_ owner: WindowOwner) throws -> WindowSnapshot<ID> {
+    guard AXIsProcessTrusted() else { throw Problem("请先在系统设置中允许 EMV 使用辅助功能。") }
+    guard isCurrent(owner), let pid = owner.pid else { throw Problem("应用已变化，无法确认窗口。") }
+    let root = AXUIElementCreateApplication(pid)
+    let a = try attributes(root, ["AXWindows", "AXFocusedWindow", "AXMainWindow"])
+    let focus = element(a[1]) ?? element(a[2])
+    let windows: [ID]
+    if let listed = a[0] as? [ID] {
+      windows = listed
+    } else {
+      // A missing AXWindows value is not proof that a close succeeded.
+      // Accept an empty list only when a second AX query confirms zero.
+      var count: CFIndex = -1
+      guard focus == nil,
+        AXUIElementGetAttributeValueCount(root, "AXWindows" as CFString, &count) == .success,
+        count == 0
+      else { throw Problem("无法完整读取这个应用的窗口列表。") }
+      windows = []
+    }
+    var snapshot = WindowSnapshot<ID>(items: [], focused: focus)
+    var seen = Set<ID>()
+    for window in windows {
+      guard belongs(window, to: owner), seen.insert(window).inserted else {
+        throw Problem("窗口身份异常，已停止操作。")
+      }
+      let fields = try attributes(
+        window,
+        [
+          "AXRole", "AXSubrole", "AXModal", "AXTitle", "AXMinimized", "AXFullScreen",
+          "AXPosition", "AXSize", "AXCloseButton",
+        ])
+      guard let role = fields[0] as? String else { throw Problem("无法确认窗口类型。") }
+      let subrole = fields[1] as? String
+      if role == "AXSheet" || fields[2] as? Bool == true
+        || subrole == "AXDialog" || subrole == "AXSystemDialog"
+      {
+        snapshot.modal = true
+        continue
+      }
+      guard role == "AXWindow", subrole == "AXStandardWindow" || subrole == nil else { continue }
+      snapshot.items.append(
+        ManagedWindow(
+          id: window, title: fields[3] as? String ?? "", frame: frame(fields[6], fields[7]),
+          minimized: fields[4] as? Bool, fullscreen: fields[5] as? Bool,
+          closable: element(fields[8]) != nil))
+    }
+    if let focus, snapshot.find(focus) == nil { snapshot.modal = true }
+    return snapshot
+  }
+
+  func send(
+    _ kind: WindowOperation, to item: ManagedWindow<ID>, in owner: WindowOwner,
+    markSent: () throws -> Void
+  ) throws {
+    guard AXIsProcessTrusted(), isCurrent(owner), belongs(item.id, to: owner) else {
+      throw Problem("权限或目标应用已变化。")
+    }
+    let window = item.id
+    AXUIElementSetMessagingTimeout(window, 0.18)
+    func set(_ key: String, _ value: Bool) throws {
+      try Task.checkCancellation()
+      try markSent()
+      guard AXUIElementSetAttributeValue(window, key as CFString, value as CFBoolean) == .success
+      else { throw Problem("应用未接受窗口调整，已停止操作。") }
+    }
+    try Task.checkCancellation()
+    switch kind {
+    case .focus, .next, .previous:
+      if item.minimized == true { try set("AXMinimized", false) }
+      try bringForward(owner, markSent: markSent)
+      try Task.checkCancellation()
+      try markSent()
+      guard AXUIElementPerformAction(window, "AXRaise" as CFString) == .success else {
+        throw Problem("应用未将指定窗口置顶。")
+      }
+    case .minimize: try set("AXMinimized", true)
+    case .restore:
+      if item.minimized == true {
+        try set("AXMinimized", false)
+      } else if item.fullscreen == true {
+        try set("AXFullScreen", false)
+      } else {
+        throw Problem("没有可还原的最小化或全屏状态。")
+      }
+    case .fullscreen: try set("AXFullScreen", true)
+    case .zoom, .close, .closeAll:
+      let key = kind == .zoom ? "AXZoomButton" : "AXCloseButton"
+      let fields = try attributes(window, [key, "AXTitle", "AXModal"])
+      guard let button = element(fields[0]), belongs(button, to: owner),
+        (fields[1] as? String ?? "") == item.title, fields[2] as? Bool != true
+      else { throw Problem("窗口已变化或不支持这项操作。") }
+      let control = try attributes(button, ["AXRole", "AXSubrole", "AXEnabled", "AXWindow"])
+      guard control[0] as? String == "AXButton", (control[1] as? String ?? key) == key,
+        control[2] as? Bool == true, element(control[3]) == window
+      else { throw Problem("窗口按钮不可用，请检查是否有待处理的对话框。") }
+      try Task.checkCancellation()
+      try markSent()
+      guard AXUIElementPerformAction(button, "AXPress" as CFString) == .success else {
+        throw Problem("窗口操作未获确认，已停止且不会重复发送。")
+      }
+    case .list, .activate: throw Problem("此操作无须发送窗口事件。")
+    }
+  }
+}

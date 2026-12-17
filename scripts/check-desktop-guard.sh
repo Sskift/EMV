@@ -1,0 +1,19 @@
+#!/bin/bash
+# Type-check against the real SDK, then exercise the same implementation
+# with framework imports replaced by in-memory AX and event fixtures.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp="$(mktemp -d)"
+trap 'rm -r -- "$tmp"' EXIT
+swiftc -parse-as-library -emit-library -static -emit-module -module-name VoiceCore \
+  -emit-module-path "$tmp/VoiceCore.swiftmodule" Sources/VoiceCore/*.swift -o "$tmp/libVoiceCore.a"
+swiftc -typecheck -I "$tmp" Sources/EMV/Desktop.swift
+sed 's/^import AppKit$/import Foundation/; /^import ApplicationServices$/d; /^import Carbon.HIToolbox$/d' \
+  Sources/EMV/Desktop.swift > "$tmp/Desktop.swift"
+if grep -h '^import ' "$tmp/Desktop.swift" Tests/DesktopGuard/*.swift | grep -Ev '^import (Foundation|VoiceCore)$'; then
+  echo "Unexpected framework in the isolated test" >&2
+  exit 1
+fi
+swiftc -parse-as-library -I "$tmp" "$tmp/libVoiceCore.a" "$tmp/Desktop.swift" \
+  Tests/DesktopGuard/*.swift -o "$tmp/check"
+"$tmp/check"

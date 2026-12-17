@@ -160,6 +160,13 @@ public enum ViewIntent {
     return result.sorted { $0.0.count > $1.0.count }
   }()
 
+  /// Preserve known navigation requests ahead of general questions and
+  /// application lookup. This is a language discriminator, never a click.
+  static func recognizes(_ text: String) -> Bool {
+    guard let request = predicate(text) else { return false }
+    return request.tab || parse(request.word, section: request.section) != nil
+  }
+
   public static func resolve(_ text: String, in targets: [Target]) throws -> Action? {
     guard !targets.isEmpty, targets.count <= 100, let parsed = predicate(text) else { return nil }
     let candidates: [Target]

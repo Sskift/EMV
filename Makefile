@@ -69,3 +69,27 @@ dispatch-cost: view-bench
 
 test-views: trial-bench sweep-turns pair-plan trace-trigger
 	python3 scripts/check-views.py $(if $(VIEW_SAMPLES),--samples "$(VIEW_SAMPLES)")
+
+.PHONY: test-replies test-windows test-miniwob test-desktop-results
+test-windows:
+	./scripts/check-windows.sh
+
+test-replies:
+	swift build --target VoiceCore -c release
+	swiftc $(BENCH_FLAGS) $(filter-out Sources/EMV/Application.swift,$(wildcard Sources/EMV/*.swift)) Tests/ReplyPanel/ReplyPanelTests.swift -o .build/check-replies
+	.build/check-replies
+
+test-miniwob:
+	python3 scripts/miniwob_report.py docs/data/miniwob/results.csv docs/data/miniwob/validation.csv
+	python3 Tests/MiniWoB/Robustness/report.py docs/data/miniwob/chinese.csv --before docs/data/miniwob/chinese-before.csv
+
+test-desktop-results:
+	python3 scripts/desktop_report.py
+
+.PHONY: test-window-text
+test-window-text:
+	./scripts/check-window-text.sh
+
+.PHONY: desktop-guard-test
+desktop-guard-test:
+	./scripts/check-desktop-guard.sh

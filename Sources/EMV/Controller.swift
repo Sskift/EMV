@@ -3,10 +3,15 @@ import AppKit
 import SwiftUI
 import VoiceCore
 
+enum ReplyPhase: String {
+  case idle, thinking, streaming, answer, intent, preview, action, confirmation, error, stopped
+}
+
 struct Measurements {
   var asr: Double?
   var plan: Double?
   var fullPlan: Double?
+  var firstReply: Double?
   var overlap: ProposalSource?
   var draftCount = 0
   var pointer: Double?
@@ -24,7 +29,56 @@ struct Measurements {
   @Published var live = false
   @Published var working = false
   @Published var meter: Float = 0
-  @Published var canDrive = false
+  @Published var canDrive =
+    UserDefaults.standard.bool(forKey: "desktopEnabled") && AXIsProcessTrusted()
+  {
+    didSet {
+      UserDefaults.standard.set(canDrive && AXIsProcessTrusted(), forKey: "desktopEnabled")
+      if !canDrive && oldValue { stop(silent: true) }
+    }
+  }
+  // NSWorkspace can activate applications without AX. A separate consent
+  // must never be promoted to permission to press, type, or read windows.
+  @Published var canOpenApps =
+    !AXIsProcessTrusted() && UserDefaults.standard.bool(forKey: "launchEnabled")
+  {
+    didSet {
+      UserDefaults.standard.set(canOpenApps && !AXIsProcessTrusted(), forKey: "launchEnabled")
+      if !canOpenApps && oldValue { stop(silent: true) }
+    }
+  }
+  @Published var screenGranted = WindowText.permitted
+  @Published var replyText = ""
+  @Published var replyPhase: ReplyPhase = .idle
+  @Published var desktopTarget = ""
+  @Published var showReplyPanel =
+    UserDefaults.standard.object(forKey: "replyPanel") as? Bool ?? true
+  {
+    didSet {
+      UserDefaults.standard.set(showReplyPanel, forKey: "replyPanel")
+      if !showReplyPanel { replyPanel.dismiss() }
+    }
+  }
+  @Published var allowAnswers =
+    UserDefaults.standard.object(forKey: "allowAnswers") as? Bool ?? true
+  {
+    didSet {
+      UserDefaults.standard.set(allowAnswers, forKey: "allowAnswers")
+      if !allowAnswers && answering { stop() }
+    }
+  }
+  private lazy var replyPanel: ReplyPanel = {
+    let panel = ReplyPanel()
+    panel.onStop = { [weak self] in self?.stop() }
+    return panel
+  }()
+  private var lastApplication: NSRunningApplication?
+  private var foregroundObserver: NSObjectProtocol?
+  private var terminationObserver: NSObjectProtocol?
+  private var answering = false
+  private(set) var isLab = false
+  private var startingPID: pid_t?
+  private var utilityTrial: TestUtility?
   @Published var quickNavigation = false
   @Published var hasASR = false
   @Published var hasLLM = false
@@ -122,11 +176,73 @@ struct Measurements {
   private var invalidated = false
 
   var awaitingApproval: Bool { awaiting != nil }
-  var isLab: Bool { initial?.pid == ProcessInfo.processInfo.processIdentifier }
+  func observeDesktop() {
+    guard foregroundObserver == nil else { return }
+    func remember(_ app: NSRunningApplication?) {
+      guard let app, app.activationPolicy == .regular, app.processIdentifier != getpid(),
+        !app.isTerminated, WindowOwner.canTarget(app.bundleIdentifier)
+      else { return }
+      lastApplication = app
+      desktopTarget = app.localizedName ?? ""
+    }
+    let workspace = NSWorkspace.shared
+    remember(workspace.frontmostApplication)
+    foregroundObserver = workspace.notificationCenter.addObserver(
+      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+    ) { [weak self] note in
+      guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        app.activationPolicy == .regular, app.processIdentifier != getpid(), !app.isTerminated,
+        WindowOwner.canTarget(app.bundleIdentifier)
+      else { return }
+      MainActor.assumeIsolated {
+        self?.lastApplication = app
+        self?.desktopTarget = app.localizedName ?? ""
+      }
+    }
+    terminationObserver = workspace.notificationCenter.addObserver(
+      forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+    ) { [weak self] note in
+      guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+      else { return }
+      MainActor.assumeIsolated {
+        guard let self, app == self.lastApplication else { return }
+        self.lastApplication = nil
+        self.desktopTarget = ""
+      }
+    }
+  }
+  private func reply(_ text: String, _ phase: ReplyPhase) {
+    guard replyText != text || replyPhase != phase else { return }
+    replyText = text
+    replyPhase = phase
+    if showReplyPanel, !text.isEmpty { replyPanel.show(text, phase: phase) }
+  }
+  private func beginReply() {
+    replyPanel.reset()
+    replyText = ""
+    replyPhase = .idle
+  }
+  func submitRequest(_ text: String) {
+    typed(text, lab: false)
+  }
+  func openScreenSettings() {
+    if let url = URL(
+      string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+    {
+      NSWorkspace.shared.open(url)
+    }
+  }
   func refresh() {
     micGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     trusted = AXIsProcessTrusted()
-    if !trusted { canDrive = false }
+    screenGranted = WindowText.permitted
+    if trusted {
+      if canOpenApps { canOpenApps = false }
+      UserDefaults.standard.set(false, forKey: "launchEnabled")
+    } else {
+      if canDrive { canDrive = false }
+      UserDefaults.standard.set(false, forKey: "desktopEnabled")
+    }
   }
   func loadConfigurationStatus() {
     hasASR = Vault.configured(Vault.asr)
@@ -182,9 +298,19 @@ struct Measurements {
   func fail(_ error: Error) {
     if error is CancellationError { return }
     let note = (error as? Problem)?.errorDescription ?? "请求中断（\((error as NSError).code)），检查网络或权限"
-    message = note
+    let detail: String
+    if note == "模型未找到确定的操作" || note == "模型未返回操作" {
+      detail = "没能定位到唯一控件。可以说「显示编号」，再说「点击 2 号」，或明确应用和窗口。"
+    } else {
+      detail = note
+    }
+    message = detail
     problem = true
-    overlay.say("未执行", note)
+    if answering, replyPhase == .streaming {
+      reply(replyText + "\n\n" + detail, .error)
+    } else {
+      reply(detail, .error)
+    }
   }
   func labScene() -> Scene {
     var scene = Scene(
@@ -208,24 +334,40 @@ struct Measurements {
       labText = ""
     }
   }
-  private func prepare(_ lab: Bool) {
+  private func prepare(_ lab: Bool, observe: Bool = true) {
     invalidateCommand()
     utterance = UUID()
     invalidated = false
     end = nil
     planning = PlanningTurn(spec ? .predict : .serial, memory: phrases)
     problem = false
-    initial = lab ? labScene() : NSWorkspace.shared.frontmostApplication.map(Scene.front)
-    if isLab { initial = labScene() }
+    // The EMV window is a global entry point. Only the explicit practice
+    // button can create a lab context, even when EMV itself has focus.
+    beginReply()
+    isLab = lab
+    let foreground = NSWorkspace.shared.frontmostApplication
+    startingPID = foreground?.processIdentifier
+    let app =
+      startingPID == getpid() ? lastApplication.flatMap { $0.isTerminated ? nil : $0 } : foreground
+    let external = app.flatMap {
+      WindowOwner.canTarget($0.bundleIdentifier)
+        || practice?.processIdentifier == $0.processIdentifier ? $0 : nil
+    }
+    initial = lab ? labScene() : external.map(Scene.front)
+    if !lab { desktopTarget = external?.localizedName ?? "" }
     observation?.cancel()
     pinned?.cancel()
     observation = nil
     pinned = nil
-    if let front = initial, !isLab, trusted {
+    if observe, let front = initial, !isLab, trusted {
+      let fromDashboard = startingPID == getpid()
       let first = Task.detached(priority: .userInitiated) {
         var focus = front
         focus.window = Desktop.window(of: front.pid)
-        if let w = focus.window { focus.rect = Desktop.frameOf(w) ?? .zero }
+        if let w = focus.window {
+          focus.rect = Desktop.frameOf(w) ?? .zero
+          if fromDashboard { focus.requiredTitle = Desktop.title(of: w) }
+        }
         return focus
       }
       pinned = first
@@ -262,7 +404,7 @@ struct Measurements {
     let token = UUID()
     session = token
     prepare(false)
-    if shareLabels || isLab { loadPlannerIfNeeded() }
+    if shareLabels || allowAnswers { loadPlannerIfNeeded() }
     acousticTail = nil
     previousFinal = 0
     let voice = speechKey
@@ -276,7 +418,7 @@ struct Measurements {
     speechTask = Task {
       do {
         guard session == token, listening, !Task.isCancelled else { return }
-        if shareLabels || isLab { Network.warmPlanner(planner) }
+        if shareLabels || allowAnswers { Network.warmPlanner(planner) }
         let audio = try mic.open(fence: fence) { [weak self] value, tail in
           Task { @MainActor in
             guard self?.session == token else { return }
@@ -285,7 +427,7 @@ struct Measurements {
           }
         }
         message = handsFree ? "连续聆听 · 再按快捷键停止" : "正在听 · 松开提交"
-        overlay.say(handsFree ? "连续" : "聆听", message, hold: true)
+        reply(handsFree ? "我在听。你可以提问，或说出要操作的应用和动作。" : "我在听，松开快捷键后提交。", .thinking)
         speechLimit = Task { [weak self] in
           try? await Task.sleep(for: .seconds(handsFree ? 180 : 35))
           guard !Task.isCancelled, self?.session == token else { return }
@@ -336,14 +478,13 @@ struct Measurements {
     case .began:
       if live {
         prepare(false)
-        if shareLabels || isLab { Network.warmPlanner(planner) }
+        if shareLabels || allowAnswers { Network.warmPlanner(planner) }
         transcript = ""
       }
     case .ended: end = Latency.now()
     case .partial(let s):
       guard !invalidated else { return }
       transcript = s
-      overlay.say("聆听", s, hold: true)
       if (try? Router.preview(s)) == .stop {
         stop()
         return
@@ -368,6 +509,7 @@ struct Measurements {
     motionTask?.cancel()
     motionTask = nil
     working = false
+    answering = false
     cancelPlanning()
     resolve(false)
     overlay.clearDraft()
@@ -389,10 +531,17 @@ struct Measurements {
     if !silent {
       message = "已停止"
       problem = false
-      overlay.say("EMV", message)
+      reply("已停止聆听和后续操作。", .stopped)
+    } else {
+      replyPanel.dismiss()
+      if [.streaming, .thinking, .intent, .confirmation].contains(replyPhase) {
+        replyPhase = .stopped
+        replyText = "已停止。"
+      }
     }
   }
   func takeover() {
+    if answering { return }
     if working || awaitingApproval || (speechTask != nil && (!listening || hypothesis != nil)) {
       stop()
     }
@@ -443,7 +592,7 @@ struct Measurements {
     labelClock = Latency.now()
     overlay.number(scene.targets)
     message = "请说「点击 2 号」"
-    overlay.say("编号", "\(scene.targets.count) 个控件 · 10 秒内说出编号")
+    reply("已标出 \(scene.app) 的 \(scene.targets.count) 个控件。请在 10 秒内说出编号。", .action)
   }
   // Refresh a potentially stale AX snapshot while the user is still speaking.
   // A slow rescan never blocks an otherwise fresh result at finalization.
@@ -463,8 +612,30 @@ struct Measurements {
     }
   }
   private func draft(_ text: String) {
-    guard let context = initial, hypothesis != text else { return }
+    guard hypothesis != text else { return }
     hypothesis = text
+    let intent = RequestRouter.classify(text)
+    switch intent {
+    case .window(let op, let app, _):
+      reply(windowIntent(op, app ?? initial?.app) + "，等你说完再确认。", .intent)
+    case .answer, .help, .applications:
+      reply("我在听。说完后我会给出回答。", .thinking)
+    case .desktop(let command, let app, _):
+      if let a = try? Router.preview(command), a != .stop {
+        reply("准备在\(app ?? initial?.app ?? "目标应用")\(a.title([]))，还没执行。", .intent)
+      } else if let app {
+        reply("准备定位\(app)里的控件，等你说完。", .intent)
+      }
+    case .clarify, .stop: reply("我在听，等你说完再判断。", .thinking)
+    }
+    guard case .desktop(let draftPhrase, nil, nil) = intent,
+      !draftPhrase.contains("屏幕文字"), !draftPhrase.contains("屏幕上的文字"),
+      (try? ExplicitSequence.parse(draftPhrase)) == nil, let context = initial
+    else {
+      planning?.discard()
+      overlay.clearDraft()
+      return
+    }
     let turn = utterance
     let current = observation
     let pin = pinned
@@ -492,6 +663,7 @@ struct Measurements {
       if let a = local {
         planning?.discard()
         if let id = a.id, let t = scene.targets.first(where: { $0.id == id }) {
+          reply("准备在\(scene.app)\(a.title(scene.targets))，还没执行。", .intent)
           overlay.move(to: t.center, draft: true)
         } else {
           overlay.clearDraft()
@@ -499,7 +671,7 @@ struct Measurements {
         return
       }
       overlay.clearDraft()
-      guard spec, let planner, shareLabels || isLab, appRequest(text) == nil else {
+      guard spec, let planner, shareLabels || isLab else {
         planning?.discard()
         return
       }
@@ -518,14 +690,18 @@ struct Measurements {
       stop()
       return
     }
-    guard let ctx = initial else {
-      fail(Problem("没有活动应用"))
+    let intent: RequestIntent = isLab ? .desktop(text) : RequestRouter.classify(text)
+    if intent == .stop {
+      stop()
       return
     }
+    let context = initial
     if working { invalidateCommand() }
     let id = UUID()
     command = id
     working = true
+    answering = intent.isQuestion
+    statusChanged?()
     problem = false
     transcript = text
     let detected = acousticTail.flatMap { t -> Double? in
@@ -542,7 +718,16 @@ struct Measurements {
     let staged = refreshed
     rescan?.cancel()
     rescan = nil
-    let pending = byVoice ? planning : nil
+    // Variants of punctuation and polite prefixes must not disable an
+    // already running prediction. Only an identical final may consume it.
+    let requestText = text
+    let pending: PlanningTurn?
+    if byVoice, case .desktop(_, nil, nil) = intent, startingPID != getpid() {
+      pending = planning
+    } else {
+      pending = nil
+    }
+    if pending == nil { cancelPlanning() }
     let fence = byVoice && live ? liveFence : nil
     let ticket = fence?.ticket()
     let lab = isLab
@@ -552,31 +737,86 @@ struct Measurements {
       defer {
         if command == id {
           working = false
+          answering = false
           cancelPlanning()
           statusChanged?()
         }
       }
       do {
+        try Task.checkCancellation()
+        guard command == id else { return }
+        let target: String?
+        let windowTitle: String?
+        let text: String
+        switch intent {
+        case .window(let kind, let app, let title):
+          try await manage(
+            kind, app: app, title: title, context: context,
+            drive: drive, id: id, fence: fence, ticket: ticket)
+          return
+        case .answer, .help, .applications:
+          try await respond(intent, raw, id: id)
+          return
+        case .clarify(let explanation): throw Problem(explanation)
+        case .stop: return
+        case .desktop(let phrase, let owner, let title):
+          text = phrase
+          target = owner
+          windowTitle = title
+        }
+        let screenRequest = !lab ? try RequestRouter.screenText(text) : nil
+        if screenRequest != nil && !WindowText.permitted {
+          throw Problem("识别屏幕文字需要为 EMV 开启「屏幕与系统音频录制」。普通窗口和控件操作仍可用。")
+        }
         let fast = forcePlanner ? nil : try Router.route(text)
+        if fast == .stop {
+          stop()
+          return
+        }
+        var ctx: Scene
+        let scoped = !lab && (target != nil || startingPID == getpid())
+        if scoped {
+          ctx = try await resolveTarget(
+            target, title: windowTitle, context: context, drive: drive, id: id, fence: fence,
+            ticket: ticket)
+        } else if let context {
+          ctx = context
+        } else {
+          throw Problem("请说出应用名，或切换到目标窗口再试。")
+        }
+        try Task.checkCancellation()
+        guard command == id else { return }
         var scene = ctx
-        if fast != nil, let pinned, trusted, !lab { scene = await pinned.value }
+        if !scoped && fast != nil, let pinned, trusted, !lab { scene = await pinned.value }
         if fast == nil {
           if let n = numbered, Latency.now() - labelClock < 10000, n.pid == ctx.pid,
             let q = Router.query(text), Router.number(q.label) != nil
           {
             scene = n
           } else {
-            if let staged { scene = staged } else { scene = await current?.value ?? ctx }
+            if scoped {
+              scene = ctx
+            } else if let staged {
+              scene = staged
+            } else {
+              scene = await current?.value ?? ctx
+            }
             if !lab && trusted && Latency.now() - scene.captured > 1800 {
               scene = await fresh(ctx)
             }
           }
         }
         try Task.checkCancellation()
-        if !lab, let pin = await pinned?.value, let w = pin.window,
+        if !lab && !scoped, let pin = await pinned?.value, let w = pin.window,
           let next = scene.window, !CFEqual(w, next)
         {
           throw Problem("目标窗口已变化，已停止")
+        }
+        if let screenRequest {
+          pending?.discard()
+          try await readWindowText(
+            screenRequest, scene: scene, drive: drive, id: id, fence: fence, ticket: ticket)
+          return
         }
         if ["显示编号", "显示数字", "编号", "shownumbers"].contains(Router.token(text)) {
           guard !scene.targets.isEmpty else { throw Problem("没有可编号的可访问控件") }
@@ -590,11 +830,19 @@ struct Measurements {
         }
         overlay.clearLabels()
         numbered = nil
+        if !lab, fast == nil, let steps = try ExplicitSequence.parse(text) {
+          pending?.discard()
+          try await runSequence(
+            steps, initial: scene, drive: drive, id: id, fence: fence, ticket: ticket)
+          return
+        }
         var local = fast
         if local == nil && !forcePlanner { local = try Router.route(text, in: scene.targets) }
-        if local == nil && !forcePlanner { local = appRequest(text) }
+        if local == nil && !forcePlanner {
+          local = try EnglishCommand.route(text, in: scene.targets)
+        }
         let pair = local == nil && !lab ? NavigationPair.parse(text) : nil
-        let request = pair?.first ?? text
+        let request = pair?.first ?? (target == nil ? requestText : text)
         let inferred: Bool
         if local == nil && !forcePlanner && !lab && (pair == nil || shareLabels),
           let view = try ViewIntent.resolve(request, in: scene.targets)
@@ -617,7 +865,12 @@ struct Measurements {
             remote = false
           } else {
             guard !Desktop.privateName(text) else { throw Problem("可能含私密内容，已阻止发送到推理服务") }
-            guard lab || shareLabels else { throw Problem("请在模型设置允许发送可见控件名称") }
+            guard !scene.targets.isEmpty else {
+              throw Problem("没读到\(scene.app) 的可用控件。请检查辅助功能权限和当前窗口，或使用明确的窗口指令。")
+            }
+            guard lab || shareLabels else {
+              throw Problem("未在\(scene.app) 找到唯一目标。可用「显示编号」指定控件，或在设置中允许将控件名称用于规划。")
+            }
             loadPlannerIfNeeded()
             guard let planner else { throw Problem("本机未匹配指令，请检查目标或配置 DeepSeek") }
             if !lab {
@@ -629,7 +882,7 @@ struct Measurements {
             }
             let start = Latency.now()
             message = "DeepSeek 正在定位控件"
-            overlay.say("推理", message, hold: true)
+            reply("我在\(scene.app) 的 \(scene.targets.count) 个控件中查找目标。", .thinking)
             if index == 0, let pending {
               let result = try await pending.resolve(request, in: scene, planner: planner)
               try Task.checkCancellation()
@@ -650,8 +903,10 @@ struct Measurements {
           }
           guard !Task.isCancelled, command == id else { return }
           guard let action = step.action else {
-            message = "规划结束"
-            overlay.say("EMV", message)
+            message =
+              history.isEmpty
+              ? "没有找到可执行的目标，未发送操作。可以试试「显示编号」。" : "已结束操作 · " + history.joined(separator: " → ")
+            reply(message, history.isEmpty ? .error : .action)
             return
           }
           if let pair { try pair.validateFirst(step, in: scene.targets) }
@@ -677,7 +932,7 @@ struct Measurements {
               previousTarget: firstTarget, fence: fence, ticket: ticket)
             if command == id {
               message = label + " → " + followup.title(next.targets)
-              overlay.say("完成", message + latencyNote)
+              reply("已在\(scene.app) 发送两步操作，\(message)。" + latencyNote, .action)
             }
             return
           }
@@ -701,6 +956,137 @@ struct Measurements {
       }
     }
   }
+  /// One successful user-visible dispatch per utterance. A switch counts
+  /// as the first OS action even when a named control follows it.
+  private func recordFirstDispatch(
+    _ sent: Double, remote: Bool = false, reviewed: Bool = false, exercise: Bool = false
+  ) {
+    guard metric.dispatched == nil else { return }
+    metric.dispatched = sent - metric.origin
+    guard metric.useAcousticTail else { return }
+    dispatchHistory.record(
+      acousticToFinal: metric.asr, finalToSend: metric.dispatched, modelWait: metric.plan,
+      live: metric.fromVAD, remote: remote, reviewed: reviewed, exercise: exercise)
+  }
+
+  private func readWindowText(
+    _ request: (click: Bool, label: String), scene: Scene, drive: Bool, id: UUID,
+    fence: CorrectionFence?, ticket: CorrectionFence.Ticket?
+  ) async throws {
+    guard scene.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+      throw Problem("请先切到目标窗口，再用 ⌃⌥K 或语音指定屏幕文字。")
+    }
+    numbered = nil
+    overlay.clearLabels()
+    replyPanel.dismiss()
+    message = "正在本机查找指定的窗口文字"
+    metric.path = "本机 · 窗口文字"
+    let match = try await WindowText.prepare(request.label, in: scene)
+    try Task.checkCancellation()
+    guard command == id else { return }
+    if showReplyPanel { replyPanel.avoid(match.point) }
+    metric.pointer = Latency.now() - metric.origin
+    overlay.move(to: match.point) { [weak self] in
+      guard let self, self.command == id else { return }
+      self.metric.draw = Latency.now() - self.metric.origin
+    }
+    let label = scene.app + "「" + match.label + "」"
+    if !request.click || !drive {
+      message = "已定位 " + label
+      reply(message + (request.click ? "。仅预览，未点击。" : "，没有点击。"), request.click ? .preview : .action)
+      return
+    }
+    guard await confirm("点击窗口文字 " + label + "。请核对指针位置和操作后果。") else {
+      throw Problem("已取消文字点击。")
+    }
+    try Task.checkCancellation()
+    if let fence, !(try await fence.permits(ticket)) { throw Problem("检测到续说或边界缺失，已停止。") }
+    guard command == id, canDrive else { throw CancellationError() }
+    replyPanel.dismiss()
+    let sent = try await WindowText.click(match, confirmed: true)
+    try Task.checkCancellation()
+    guard command == id else { return }
+    recordFirstDispatch(sent, reviewed: true)
+    overlay.move(to: match.point, click: true)
+    message = "已向 " + label + " 发送点击"
+    reply(message, .action)
+  }
+
+  private func checkSequence(
+    _ steps: ExplicitSequence, at index: Int, initial: Scene, current: Scene
+  ) throws {
+    guard initial.pid == current.pid, let before = initial.window, let now = current.window,
+      CFEqual(before, now)
+    else { throw Problem("窗口已变化，多步操作停止。") }
+    try steps.validateTransition(
+      at: index, initial: initial.targets, initialChecked: initial.checkedStates,
+      current: current.targets, checked: current.checkedStates
+    ) { old, new in
+      guard let a = initial.refs[old], let b = current.refs[new] else { return false }
+      return CFEqual(a, b)
+    }
+  }
+
+  private func runSequence(
+    _ steps: ExplicitSequence, initial: Scene, drive: Bool, id: UUID, fence: CorrectionFence?,
+    ticket: CorrectionFence.Ticket?
+  ) async throws {
+    try steps.preflight(in: initial.targets, checked: initial.checkedStates)
+    let summary = steps.steps.map(\.command).joined(separator: " → ")
+    metric.path = "本机 · 多步"
+    if !drive {
+      message = "仅预览 · 未执行"
+      reply("准备在\(initial.app)执行 \(summary)。当前仅预览，打开「允许桌面控制」后重试。", .preview)
+      return
+    }
+    var scene = initial
+    var issued = 0
+    for (index, item) in steps.steps.enumerated() {
+      try Task.checkCancellation()
+      guard command == id, canDrive else { throw CancellationError() }
+      try await validate(initial)
+      try checkSequence(steps, at: index, initial: initial, current: scene)
+      guard
+        let action = try steps.action(at: index, in: scene.targets, checked: scene.checkedStates)
+      else { continue }
+      try TargetCheck.verify(Step(action), text: item.command, targets: scene.targets)
+      message = "第 \(index + 1)/\(steps.steps.count) 步 · " + item.command
+      reply("\(scene.app) · " + message, .intent)
+      try await perform(
+        action, scene: scene, lab: false, drive: true, remote: false, id: id,
+        inferred: false, forceReview: item.requiresApproval,
+        sequenceReview: (steps, index, initial), fence: fence, ticket: ticket)
+      try Task.checkCancellation()
+      guard command == id, canDrive else { throw CancellationError() }
+      issued += 1
+      guard item.selection || index < steps.steps.count - 1 else { break }
+      // Always re-read the same window. Only observations may be retried,
+      // never repeat a dispatch when a receipt is slow or ambiguous.
+      for delay in [18, 48, 100, 190] {
+        try await Task.sleep(for: .milliseconds(delay))
+        try await validate(initial)
+        scene = await fresh(initial)
+        guard let before = initial.window, let after = scene.window, CFEqual(before, after) else {
+          throw Problem("窗口已变化，多步操作停止。")
+        }
+        let check = item.selection ? index : index + 1
+        do {
+          let next = try steps.action(at: check, in: scene.targets, checked: scene.checkedStates)
+          if !item.selection || next == nil { break }
+          if delay == 190 { throw Problem("未能核实选项已经勾选，后续操作已停止。") }
+        } catch { if delay == 190 { throw error } }
+      }
+      if item.selection {
+        try checkSequence(steps, at: index, initial: initial, current: scene)
+      }
+    }
+    try Task.checkCancellation()
+    guard command == id else { return }
+    metric.path = "本机 · 多步"
+    message = "已向\(initial.app)发送 \(issued) 次操作"
+    reply(message + " · " + summary + latencyNote, .action)
+  }
+
   private func validate(_ scene: Scene) async throws {
     try await Task.detached(priority: .userInitiated) { try scene.checked() }.value
   }
@@ -712,28 +1098,14 @@ struct Measurements {
       job.cancel()
     }
   }
-  private func appRequest(_ text: String) -> Action? {
-    let s = Router.token(text)
-    let apps = [
-      "访达": "com.apple.finder", "finder": "com.apple.finder", "谷歌浏览器": "com.google.Chrome",
-      "chrome": "com.google.Chrome", "safari": "com.apple.Safari", "备忘录": "com.apple.Notes",
-      "计算器": "com.apple.calculator", "文本编辑": "com.apple.TextEdit", "日历": "com.apple.iCal",
-      "设置": "com.apple.systempreferences", "系统设置": "com.apple.systempreferences",
-      "微信": "com.tencent.xinWeChat", "飞书": "com.electron.lark",
-    ]
-    for prefix in ["打开", "启动", "切换到", "open"] where s.hasPrefix(prefix) {
-      let app = String(s.dropFirst(prefix.count))
-      if let bundle = apps[app] { return .open(bundle) }
-    }
-    return nil
-  }
   private var latencyNote: String {
     guard let total = metric.total, metric.useAcousticTail else { return "" }
     return "  ·  首步 " + String(format: "%.0f ms", total)
   }
   private func perform(
     _ action: Action, scene: Scene, lab: Bool, drive: Bool, remote: Bool, id: UUID,
-    inferred: Bool,
+    inferred: Bool, forceReview: Bool = false,
+    sequenceReview: (ExplicitSequence, Int, Scene)? = nil,
     previousTarget: Target? = nil, fence: CorrectionFence? = nil,
     ticket: CorrectionFence.Ticket? = nil
   ) async throws {
@@ -751,9 +1123,10 @@ struct Measurements {
     } else {
       position = mouse
     }
-    if !lab && scene.pid != NSWorkspace.shared.frontmostApplication?.processIdentifier {
+    if !lab && drive && scene.pid != NSWorkspace.shared.frontmostApplication?.processIdentifier {
       throw Problem("前台应用已变化")
     }
+    if showReplyPanel { replyPanel.avoid(position) }
     let clicking: Bool
     if case .click = action { clicking = true } else { clicking = false }
     func draw(click: Bool = false, markPrevious: Bool = true) {
@@ -767,18 +1140,21 @@ struct Measurements {
     let canNavigate =
       shareLabels
       && ((quickNavigation && Router.navigation(target)) || isPracticeButton(target, in: scene))
-    let needsClick = ViewIntent.needsClickReview(
-      action, targets: scene.targets,
-      inferred: inferred || remote, navigationAllowed: canNavigate)
+    let needsClick =
+      forceReview
+      || ViewIntent.needsClickReview(
+        action, targets: scene.targets,
+        inferred: inferred || remote, navigationAllowed: canNavigate)
     let needsText =
       remote
       && {
         if case .type = action { return true }
         return false
       }()
-    let firstDispatch = metric.dispatched == nil
     let shown = lab || !drive || needsClick || needsText
-    if shown { draw() }
+    if shown && (lab || scene.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier) {
+      draw()
+    }
     func protectContinuousTurn() async throws {
       guard let fence else { return }
       if case .point = action { return }
@@ -814,6 +1190,20 @@ struct Measurements {
       try Task.checkCancellation()
       try await protectContinuousTurn()
       guard command == id, canDrive else { return }
+      if let (steps, index, initial) = sequenceReview, needsClick || fence != nil {
+        let reviewed = await fresh(scene)
+        try Task.checkCancellation()
+        try checkSequence(steps, at: index, initial: initial, current: reviewed)
+        guard command == id, canDrive, let original = scene.window, let now = reviewed.window,
+          CFEqual(original, now),
+          let next = try steps.action(
+            at: index, in: reviewed.targets, checked: reviewed.checkedStates),
+          let key = next.id, let old = action.id, let prior = scene.refs[old],
+          let live = reviewed.refs[key], CFEqual(prior, live)
+        else {
+          throw Problem("确认期间控件或选项发生变化，已停止。")
+        }
+      }
       switch action {
       case .open(let bundle):
         draw()
@@ -824,14 +1214,16 @@ struct Measurements {
         let sent = Latency.now()
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         guard command == id else { return }
-        if metric.dispatched == nil { metric.dispatched = sent - metric.origin }
+        recordFirstDispatch(sent, remote: remote)
         route += " · 启动"
       default:
         let delivery = try await Desktop.dispatch(action, scene, point: position) {
           draw(click: clicking, markPrevious: !shown)
         }
-        if let t = delivery.sent, metric.dispatched == nil, command == id {
-          metric.dispatched = t - metric.origin
+        if let t = delivery.sent, command == id {
+          recordFirstDispatch(
+            t, remote: remote, reviewed: needsClick || needsText,
+            exercise: practice?.processIdentifier == scene.pid)
         }
         route += " · " + delivery.route
       }
@@ -839,12 +1231,6 @@ struct Measurements {
       route += " · 预览"
     }
     guard command == id else { return }
-    if firstDispatch, !lab, drive, metric.useAcousticTail, metric.dispatched != nil {
-      dispatchHistory.record(
-        acousticToFinal: metric.asr, finalToSend: metric.dispatched, modelWait: metric.plan,
-        live: metric.fromVAD, remote: remote, reviewed: needsClick || needsText,
-        exercise: practice?.processIdentifier == scene.pid)
-    }
     // A preview or pointer-only command must not count as a desktop action.
     if lab, metric.dispatched == nil {
       switch action {
@@ -863,10 +1249,19 @@ struct Measurements {
     }
     metric.path = route
     message = label
-    overlay.say(lab ? "练习" : drive ? "EMV" : "预览", label + latencyNote)
+    if lab {
+      reply("练习区 · " + label + latencyNote, .action)
+    } else if !drive {
+      reply("将要在\(scene.app)\(label)。仅预览，未发送操作。请打开「允许桌面控制」后重试。", .preview)
+    } else if case .point = action {
+      reply("已在\(scene.app)\(label)。", .action)
+    } else {
+      reply("已向\(scene.app)发送操作 · " + label + latencyNote, .action)
+    }
   }
   func confirm(_ text: String) async -> Bool {
-    await withCheckedContinuation { continuation in
+    reply("请核对后确认 · " + text, .confirmation)
+    return await withCheckedContinuation { continuation in
       self.awaiting = continuation
       objectWillChange.send()
       statusChanged?()
@@ -878,6 +1273,7 @@ struct Measurements {
       panel.titlebarAppearsTransparent = true
       panel.isFloatingPanel = true
       panel.level = .floating
+      panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
       panel.hidesOnDeactivate = false
       panel.isReleasedWhenClosed = false
       // Pure presentation binding: approval state, timeout and dispatch remain here.
@@ -905,4 +1301,296 @@ struct Measurements {
       statusChanged?()
     }
   }
+}
+
+extension Control {
+  private func windowIntent(_ kind: WindowOperation, _ app: String?) -> String {
+    let name = app ?? "当前应用"
+    switch kind {
+    case .activate: return "准备打开或切换到\(name)"
+    case .focus: return "准备定位\(name)的窗口"
+    case .next: return "准备切到\(name)的下一个窗口"
+    case .previous: return "准备切到\(name)的上一个窗口"
+    case .list: return "正在查找\(name)的窗口"
+    case .closeAll: return "准备关闭\(name)的全部普通窗口"
+    case .close: return "准备关闭\(name)的一个窗口"
+    case .minimize: return "准备最小化\(name)的窗口"
+    case .restore: return "准备恢复\(name)的窗口"
+    case .zoom: return "准备调整\(name)的窗口大小"
+    case .fullscreen: return "准备让\(name)进入全屏"
+    }
+  }
+
+  private func respond(_ intent: RequestIntent, _ question: String, id: UUID) async throws {
+    overlay.clearLabels()
+    numbered = nil
+    if intent == .applications {
+      let names = WindowOwner.running().map(\.name).sorted()
+      message = "本机 · 运行中的应用"
+      reply(
+        names.isEmpty
+          ? "暂时没找到其他正在运行的应用。" : "有 \(names.count) 个正在运行的应用，" + names.joined(separator: "、") + "。",
+        .answer)
+      return
+    }
+    if intent == .help {
+      message = "本机 · 使用帮助"
+      let mode =
+        canDrive
+        ? "现在允许桌面操作，关闭窗口要先确认。"
+        : canOpenApps
+          ? "现在只能打开或切换应用。管理窗口和控件需要辅助功能。"
+          : trusted
+            ? "现在仅预览，打开「允许桌面控制」后可执行。"
+            : "现在仅预览。可以先开启打开或切换应用。管理窗口和控件需要辅助功能。"
+      reply(
+        "可以直接问我问题，或说「打开计算器」「在访达里点击下载」「列出 Safari 的窗口」。没有标准控件时，试试「指向屏幕文字 搜索」，这需要屏幕读取权限。按 ⌃⌥Esc 随时停止。"
+          + mode, .answer)
+      return
+    }
+    guard allowAnswers else { throw Problem("文字问答已关闭。可在设置中开启，或直接说要操作的应用和动作。") }
+    loadPlannerIfNeeded()
+    guard let planner else { throw Problem("请在设置中配置推理模型后再提问。") }
+    message = "正在回答"
+    metric.path = "DeepSeek · 问答"
+    reply("正在思考你的问题…", .thinking)
+    let start = Latency.now()
+    let answer = try await Network.answer(planner, question: question) { [weak self] text in
+      await self?.acceptAnswer(text, start: start, id: id)
+    }
+    try Task.checkCancellation()
+    guard command == id, allowAnswers else { return }
+    metric.fullPlan = Latency.now() - start
+    message = "已回答"
+    reply(answer, .answer)
+  }
+
+  private func acceptAnswer(_ text: String, start: Double, id: UUID) {
+    guard command == id, allowAnswers, answering, !Task.isCancelled else { return }
+    if metric.plan == nil {
+      metric.plan = Latency.now() - start
+      metric.firstReply = Latency.now()
+    }
+    reply(text, .streaming)
+  }
+
+  private func validateAuthority(
+    _ id: UUID, fence: CorrectionFence?, ticket: CorrectionFence.Ticket?,
+    launchOnly: Bool = false
+  ) async throws {
+    if let fence, !(try await fence.permits(ticket)) {
+      throw Problem("检测到续说或语音边界缺失，停止操作。请按住快捷键一次说完。")
+    }
+    try Task.checkCancellation()
+    guard command == id else { throw CancellationError() }
+    if launchOnly {
+      guard canOpenApps, !trusted, !AXIsProcessTrusted() else { throw CancellationError() }
+    } else {
+      guard canDrive, AXIsProcessTrusted() else { throw Problem("需要在系统设置中允许 EMV 使用辅助功能。") }
+    }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == startingPID else {
+      throw Problem("操作期间前台应用改变，已停止。")
+    }
+  }
+
+  private func dashboardWindow(_ pid: pid_t?) async throws -> WindowAnchor<AXUIElement>? {
+    guard startingPID == getpid(), let pid, initial?.pid == pid else { return nil }
+    guard let pin = await pinned?.value, pin.pid == pid, let window = pin.window else {
+      throw Problem("请先切到目标窗口，再提交指令。")
+    }
+    return WindowAnchor(id: window, title: pin.requiredTitle ?? "")
+  }
+
+  private func manage(
+    _ kind: WindowOperation, app: String?, title: String?, context: Scene?, drive: Bool, id: UUID,
+    fence: CorrectionFence?, ticket: CorrectionFence.Ticket?
+  ) async throws {
+    numbered = nil
+    overlay.clearLabels()
+    let background = app == nil && startingPID == getpid()
+    if app == nil && context == nil { throw Problem("请说出具体应用名，或切到目标窗口后重试。") }
+    let name = app ?? (background || kind == .closeAll ? context?.app : nil)
+    let description = windowIntent(kind, app ?? context?.app)
+    message = description
+    metric.path = "本机 · 窗口"
+    let closing = kind == .close || kind == .closeAll
+    if !trusted, kind != .activate {
+      throw Problem(description + "。请先在系统设置中允许 EMV 使用辅助功能。")
+    }
+    reply(description + "。", .intent)
+    let anchor =
+      background && title == nil && ![.activate, .closeAll, .list, .restore].contains(kind)
+      ? try await dashboardWindow(context?.pid) : nil
+    let plan = try await WindowActions.prepare(
+      kind, app: name, title: title, frontPID: context?.pid, anchor: anchor)
+    try Task.checkCancellation()
+    guard command == id else { return }
+    if let utilityTrial, !utilityTrial.accepts(plan) {
+      throw Problem("无法确认系统测试应用身份，未启动。")
+    }
+    if app == nil && plan.pid != context?.pid { throw Problem("目标应用已经变化，请重新指定。") }
+    if title == nil, ![.activate, .list, .closeAll, .restore].contains(kind),
+      context?.pid == plan.pid, let earlier = await pinned?.value, let first = earlier.window,
+      let selected = plan.focusedWindow, !CFEqual(first, selected)
+    {
+      throw Problem("说话期间该应用已切换窗口，请核对目标后重试。")
+    }
+    try Task.checkCancellation()
+    if kind == .list {
+      message = "已检查\(plan.appName)的窗口"
+      reply(plan.summary, .answer)
+      return
+    }
+    func draw() {
+      guard let rect = plan.targetRect, !rect.isEmpty, let pid = plan.pid,
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+      else { return }
+      let point = CGPoint(
+        x: rect.minX + min(rect.width / 2, 72), y: rect.minY + min(rect.height / 2, 16))
+      if showReplyPanel { replyPanel.avoid(point) }
+      if metric.pointer == nil { metric.pointer = Latency.now() - metric.origin }
+      overlay.move(to: point) { [weak self] in
+        guard let self, self.command == id, self.metric.draw == nil else { return }
+        self.metric.draw = Latency.now() - self.metric.origin
+      }
+    }
+    let detail = plan.summary + (closing ? "。不会主动退出应用或替你处理保存提示" : "")
+    let launchOnly = kind == .activate && !trusted && canOpenApps
+    guard drive || launchOnly else {
+      draw()
+      metric.path += " · 预览"
+      message = "仅预览 · 未执行"
+      let enable = trusted ? "允许桌面控制" : "打开或切换应用"
+      reply(detail + "。当前仅预览，未发送操作。开启「\(enable)」后重试。" + (closing ? "关闭前还会请你确认。" : ""), .preview)
+      return
+    }
+    var confirmed = false
+    if plan.requiresConfirmation {
+      draw()
+      confirmed = await confirm(detail)
+      try Task.checkCancellation()
+      guard command == id else { return }
+      guard confirmed else {
+        message = "关闭已取消或超时"
+        reply("未关闭\(plan.appName)的任何窗口。", .stopped)
+        return
+      }
+    }
+    try await validateAuthority(id, fence: fence, ticket: ticket, launchOnly: launchOnly)
+    if !confirmed { draw() }
+    let result = try await WindowActions.execute(plan, confirmed: confirmed)
+    try Task.checkCancellation()
+    guard command == id else { return }
+    if let sent = result.sent, result.success || result.completed > 0 {
+      recordFirstDispatch(sent, reviewed: confirmed)
+    }
+    problem = !result.success
+    message = result.message
+    reply(result.message + (confirmed ? "" : latencyNote), result.success ? .action : .error)
+  }
+
+  /// A named app or the previous external app can be addressed while the
+  /// dashboard has focus. Preview never raises it. A live switch is itself
+  /// an action: check the correction fence before switching and compare the
+  /// original AX window with the foreground window before any subsequent input.
+  private func resolveTarget(
+    _ name: String?, title: String?, context: Scene?, drive: Bool, id: UUID,
+    fence: CorrectionFence?,
+    ticket: CorrectionFence.Ticket?
+  ) async throws -> Scene {
+    let pid: pid_t
+    if let name {
+      pid = try await WindowActions.runningApplication(named: name)
+    } else if let context {
+      pid = context.pid
+    } else {
+      throw Problem("请先打开目标应用，或说「在访达里点击下载」来指定目标。")
+    }
+    guard pid != getpid(), let app = NSRunningApplication(processIdentifier: pid),
+      !app.isTerminated, app.activationPolicy == .regular
+    else { throw Problem("目标应用已变化。") }
+    try Task.checkCancellation()
+    guard command == id else { throw CancellationError() }
+    var target = Scene.front(app)
+    guard trusted else { throw Problem("请先在系统设置中允许 EMV 使用辅助功能。") }
+    let anchor = title == nil && name == nil ? try await dashboardWindow(pid) : nil
+    let original = try await WindowActions.actionWindow(pid: pid, title: title, anchor: anchor)
+    if let anchor, !anchor.title.isEmpty { target.requiredTitle = anchor.title }
+    try Task.checkCancellation()
+    if let title {
+      guard
+        let exact = await Task.detached(
+          priority: .userInitiated, operation: { Desktop.title(of: original) }
+        ).value,
+        exact.range(of: title, options: [.caseInsensitive, .widthInsensitive]) != nil
+      else {
+        throw Problem("目标标题已经变化，未发送操作。")
+      }
+      target.requiredTitle = exact
+    }
+    if title == nil, let pin = await pinned?.value, pin.pid == pid,
+      let earlier = pin.window, !CFEqual(original, earlier)
+    {
+      throw Problem("目标窗口已变化，请重新发出指令。")
+    }
+    if drive && (pid != startingPID || title != nil) {
+      let activation = try await WindowActions.prepare(
+        .focus, app: name ?? target.app,
+        title: title, frontPID: nil, anchor: anchor)
+      guard activation.pid == pid, let expected = activation.targetWindow,
+        CFEqual(expected, original)
+      else { throw Problem("目标窗口不再唯一，请切到相应窗口重试。") }
+      try await validateAuthority(id, fence: fence, ticket: ticket)
+      reply("正在切到\(target.app)，接下来会核对目标窗口。", .intent)
+      let result = try await WindowActions.execute(activation, confirmed: false)
+      try Task.checkCancellation()
+      guard command == id, canDrive else { throw CancellationError() }
+      guard result.success else { throw Problem(result.message) }
+      if let sent = result.sent { recordFirstDispatch(sent) }
+    }
+    let scene = await fresh(target)
+    try Task.checkCancellation()
+    guard let current = scene.window, CFEqual(original, current), !app.isTerminated,
+      !drive || (canDrive && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+    else { throw Problem("目标窗口或前台应用已变化，未继续操作。") }
+    if drive { try await validate(scene) }
+    return scene
+  }
+}
+
+extension Control {
+  // Same finalization, intent, feedback and dispatch as the application.
+  // No rehearsal of arbitrary actions from files, even for an authorized owner.
+  func prepareWorkflow(editor: Bool, fence: CorrectionFence?, answering: Bool) {
+    stop(silent: true)
+    utilityTrial = nil
+    refresh()
+    prepare(false, observe: editor)
+    live = fence != nil
+    liveFence = fence
+    if answering {
+      loadPlannerIfNeeded()
+      Network.warmPlanner(planner)
+    }
+  }
+  func submitWorkflow(
+    _ text: String, acoustic: Double, pid: pid_t?, utility: TestUtility? = nil
+  ) -> Bool {
+    let intent = RequestRouter.classify(text)
+    if let pid {
+      guard startingPID == pid, initial?.pid == pid, initial?.bundle == "com.apple.TextEdit",
+        canDrive, case .desktop(let phrase, nil, nil) = intent,
+        case .key(let key) = try? Router.route(phrase), [.selectAll, .top, .bottom].contains(key)
+      else { return false }
+    } else if let utility {
+      guard TestUtility(intent) == utility, canDrive || canOpenApps else { return false }
+      utilityTrial = utility
+    } else if intent != .answer {
+      return false
+    }
+    acousticTail = acoustic
+    submit(text, byVoice: true)
+    return true
+  }
+  func waitForWorkflow() async { await motionTask?.value }
 }

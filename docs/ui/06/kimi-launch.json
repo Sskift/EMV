@@ -1,0 +1,144 @@
+{
+  "scope": "EMV app-launch only mode, command label and optional on-device screen text settings. Only the two requested UI files in an isolated copy were edited. Their hashes match the compiled copies and live sources at handoff. Model identity based on Claude Code request, assistant and modelUsage. Service-side routing is not independently attested.",
+  "provider_type": "Bailian Anthropic-compatible",
+  "model": "kimi-k3.1-pro",
+  "verified_count": 2,
+  "sessions": [
+    {
+      "task": "launch-scope",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 135.1,
+      "turns": 14,
+      "tool_counts": {
+        "Read": 7,
+        "Edit": 6
+      },
+      "read": [
+        "Sources/EMV/Views.swift",
+        "Sources/EMV/CommandBar.swift"
+      ],
+      "requested_writes": [
+        "Sources/EMV/Views.swift",
+        "Sources/EMV/CommandBar.swift"
+      ],
+      "tool_errors": 0
+    },
+    {
+      "task": "launch-labels",
+      "client": "Claude Code",
+      "version": "2.1.351",
+      "requested": "kimi-k3.1-pro",
+      "response_models": [
+        "kimi-k3.1-pro"
+      ],
+      "usage_models": [
+        "kimi-k3.1-pro"
+      ],
+      "completed": true,
+      "cli_exit_code": 0,
+      "permission_denials": 0,
+      "duration_s": 50.5,
+      "turns": 9,
+      "tool_counts": {
+        "Read": 3,
+        "Edit": 5
+      },
+      "read": [
+        "Sources/EMV/Views.swift",
+        "Sources/EMV/CommandBar.swift"
+      ],
+      "requested_writes": [
+        "Sources/EMV/Views.swift",
+        "Sources/EMV/CommandBar.swift"
+      ],
+      "tool_errors": 0
+    }
+  ],
+  "previous_sha256": {
+    "Sources/EMV/Views.swift": "4bcb15967d85829b4fb6217c2f15a4c4c9fbb0bc3d9f770082739c9be01083be",
+    "Sources/EMV/CommandBar.swift": "fd43a79320bc5c0b6871c173d5ff071598a3cd236897820dfdbd91d0a1d38cb9"
+  },
+  "sha256": {
+    "Sources/EMV/Views.swift": "734b726638cfcbbf85e8388388a780f5f3f3a98753f41a7880d7ac1f147e82d3",
+    "Sources/EMV/CommandBar.swift": "6e00eb7fec12d1e3fec3fedf9ee8c99d8ca89dadcd50d9e8e8d2dbb5227e29e1"
+  },
+  "validation": [
+    "Isolated SwiftPM debug build of EMV",
+    "Static source audit of permissions",
+    "git diff --check on the two files",
+    "CommandBar submit routine unchanged from previous implementation",
+    "Screen settings action occurs only behind explicit button, refresh and second grant check",
+    "Swift evaluated the extracted badge, active-state and command-bar expressions on all eight Boolean input combinations, including conflicting or stale toggles."
+  ],
+  "live_test": "None. No app launch, visible UI, permission request, screen capture, live audio or desktop inputs.",
+  "client_note": "Claude Code flags this custom provider model name as unrecognized. The init, assistant and usage identifiers agreed.",
+  "mode_expression_checks": [
+    {
+      "trusted": false,
+      "canDrive": false,
+      "canOpenApps": false,
+      "badge": "仅预览",
+      "bar": "仅预览"
+    },
+    {
+      "trusted": false,
+      "canDrive": false,
+      "canOpenApps": true,
+      "badge": "已开启",
+      "bar": "仅打开或切换应用"
+    },
+    {
+      "trusted": false,
+      "canDrive": true,
+      "canOpenApps": false,
+      "badge": "仅预览",
+      "bar": "仅预览"
+    },
+    {
+      "trusted": false,
+      "canDrive": true,
+      "canOpenApps": true,
+      "badge": "已开启",
+      "bar": "仅打开或切换应用"
+    },
+    {
+      "trusted": true,
+      "canDrive": false,
+      "canOpenApps": false,
+      "badge": "仅预览",
+      "bar": "仅预览"
+    },
+    {
+      "trusted": true,
+      "canDrive": false,
+      "canOpenApps": true,
+      "badge": "仅预览",
+      "bar": "仅预览"
+    },
+    {
+      "trusted": true,
+      "canDrive": true,
+      "canOpenApps": false,
+      "badge": "允许执行",
+      "bar": "真实执行"
+    },
+    {
+      "trusted": true,
+      "canDrive": true,
+      "canOpenApps": true,
+      "badge": "允许执行",
+      "bar": "真实执行"
+    }
+  ]
+}

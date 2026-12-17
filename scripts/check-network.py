@@ -5,6 +5,7 @@ import os
 import pathlib
 import subprocess
 import threading
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 binary = ROOT/".build/debug/Checks"
@@ -15,7 +16,36 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         pass
     def do_POST(self):
         data=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        body=json.loads(data["messages"][1]["content"])
+        content=data["messages"][1]["content"]
+        if content in ["流式回答", "回答截断", "回答重定向", "回答调用工具"]:
+            assert data.get("thinking")=={"type":"disabled"}
+            assert self.path=="/v1/chat/completions"
+            assert "tools" not in data and "controls" not in content
+            observed.append(content)
+            if content=="回答重定向":
+                self.send_response(307)
+                self.send_header("Location","/forbidden")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type","text/event-stream")
+            self.end_headers()
+            def emit(delta):
+                b=("data: "+json.dumps({"choices":[{"delta":delta}]},ensure_ascii=False)+"\n\n").encode()
+                for idx in range(0,len(b),5):
+                    self.wfile.write(b[idx:idx+5])
+                    self.wfile.flush()
+            if content=="回答调用工具":
+                emit({"tool_calls":[{"name":"click"}]})
+                return
+            emit({"reasoning_content":"K newTab"})
+            emit({"content":"正确。"})
+            if content=="回答截断":return
+            time.sleep(.05)
+            emit({"content":"点击 2 号。"})
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
+        body=json.loads(content)
         request=body.get("request","branches")
         if request=="branches":
             assert len(body["groups"])==2
@@ -59,5 +89,5 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),Endpoint) as server:
     env=dict(os.environ,EMV_FIXTURE_PORT=str(server.server_port))
     subprocess.run([binary],env=env,check=True,timeout=15)
     server.shutdown()
-assert observed==["normal","retry","retry","truncated","redirect","unexpected","branches"],observed
+assert observed==["normal","retry","retry","truncated","redirect","unexpected","branches","流式回答","回答截断","回答重定向","回答调用工具"],observed
 print("PASS network: streaming, 422 compatibility, truncated response and redirect")

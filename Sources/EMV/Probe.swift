@@ -2,7 +2,8 @@ import AVFoundation
 import AppKit
 import VoiceCore
 
-/// Standalone laboratory. No global hotkeys, live desktop scan, synthetic HID or mic.
+/// Standalone diagnostics. No mic or global hotkeys. Desktop trials are
+/// restricted to dedicated fixtures or a self-created TextEdit document.
 @MainActor final class Probe: NSObject {
   let button = NSButton(title: "增加", target: nil, action: nil)
   var hits = 0
@@ -23,6 +24,10 @@ import VoiceCore
   }
   static func run(_ args: [String]) async throws {
     let test = Probe()
+    if let arg = args.first, let mode = WorkflowTrial.Mode(rawValue: arg) {
+      try await WorkflowTrial(mode).run(Array(args.dropFirst()))
+      return
+    }
     switch args.first {
     case "--configure-planner":
       let data = FileHandle.standardInput.readDataToEndOfFile()
@@ -38,6 +43,8 @@ import VoiceCore
         throw Problem("Keychain readback failed")
       }
       print("Planner configured. Keychain readback OK.")
+    case "--screen-status":
+      print("windowText=\(WindowText.permitted)")
     case "--doctor":
       let asr = (try? Vault.get(Vault.asr)) ?? ""
       print(

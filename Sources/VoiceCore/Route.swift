@@ -256,6 +256,97 @@ public enum Router {
     "不需要了", "我改主意了", "actuallydon't", "waitdon't", "nevermind",
   ])
 
+
+  /// Preserve literal labels before token() strips quotes and punctuation.
+  /// A role is a constraint. It never authorizes a closest-name or ordinal click.
+  private struct NamedControl {
+    static let roles = [
+      ("单选按钮", "AXRadioButton"), ("单选框", "AXRadioButton"), ("复选框", "AXCheckBox"),
+      ("菜单项", "AXMenuItem"), ("标签页", "AXTab"), ("链接", "AXLink"),
+      ("按钮", "AXButton"), ("开关", "AXSwitch"),
+    ]
+    static let syntax = Literals(roles.map(\.0) + ["“", "”", "\"", "「", "」", "叫做", "名为", "那个叫"])
+    static let command = #/(?:麻烦你帮我|请你帮我|请帮我|能不能帮我|麻烦帮我|帮我|麻烦你|帮忙|请你|请)?(点击一下|点击|点一下|按一下|点开|单击|点|指向|指一下) *(.+?)[。.!！]?/#
+    static let bare = #/[\p{L}\p{N}_+#-]+(?: +[\p{L}\p{N}_+#-]+){0,5}/#
+    static let quotes: [Character: Character] = ["“": "”", "「": "」", "\"": "\""]
+    let label: String
+    let role: String?
+    let click, quoted: Bool
+    let original: String
+
+    static func parse(_ text: String) throws -> NamedControl? {
+      guard text.utf16.count <= 256, syntax.found(in: text),
+        let match = text.wholeMatch(of: command)
+      else { return nil }
+      let original = String(match.2).trimmingCharacters(in: .whitespaces)
+      var s = original
+      var role: String?
+      for (word, value) in roles {
+        if s.hasPrefix(word) && s.count > word.count {
+          s = String(s.dropFirst(word.count)).trimmingCharacters(in: .whitespaces)
+        } else if s.hasSuffix(word) && s.count > word.count {
+          s = String(s.dropLast(word.count)).trimmingCharacters(in: .whitespaces)
+        } else { continue }
+        role = value
+        break
+      }
+      for intro in ["那个叫做", "那个叫", "那个名为", "名为", "叫做", "叫"]
+      where s.hasPrefix(intro) && role != nil {
+        s = String(s.dropFirst(intro.count)).trimmingCharacters(in: .whitespaces)
+        if s.hasSuffix("的") { s = String(s.dropLast()).trimmingCharacters(in: .whitespaces) }
+        break
+      }
+      let quoted = s.first.flatMap { quotes[$0] } != nil
+      if quoted, let left = s.first {
+        guard s.count > 2, quotes[left] == s.last else {
+          throw Problem("控件名引号不完整，已停止")
+        }
+        s = String(s.dropFirst().dropLast())
+      }
+      if s.contains(where: { "“”\"「」".contains($0) }) {
+        throw Problem("请只指定一个完整的控件名")
+      }
+      if !quoted {
+        guard role != nil, s.wholeMatch(of: bare) != nil,
+          !["或者", "还是", "然后", "再点", "点击", "别点", "不要", "如果"].contains(where: s.contains)
+        else { return nil }
+      }
+      guard safeText(s), s.count <= 80, !token(s).isEmpty else {
+        throw Problem("没有听清目标，请说完整指令")
+      }
+      return NamedControl(label: s, role: role, click: !match.1.hasPrefix("指"), quoted: quoted,
+                        original: original)
+    }
+
+    func resolve(in targets: [Target]) throws -> Action? {
+      let key = Router.token(label)
+      guard Router.number(key) == nil else { throw Problem("请先显示编号，再用编号指定控件") }
+      let whole = quoted ? nil : Router.token(original)
+      let matches = targets.filter { $0.token == key || $0.token == whole }
+      guard matches.count <= 1 else { throw Problem("存在同名控件，请用编号指定") }
+      guard let candidate = matches.first else { return nil }
+      let required = candidate.token == key ? label : original
+      guard candidate.name.compare(required, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame,
+        role == nil || candidate.role == role
+      else { throw Problem("控件名称或类型与请求不符，已停止") }
+      return click ? .click(candidate.id) : .point(candidate.id)
+    }
+  }
+
+  // A quoted button title is different from a spoken correction. Do not
+  // infer a click without an actual, unique button in the current scene.
+  private static let directCancel = #/(?:请帮我|帮我|请)?(?:点击|点一下|单击|点) *取消[。！.!]?/#
+  private static func namedCancel(_ original: String, targets: [Target]) -> Action? {
+    let request = try? NamedControl.parse(original)
+    let quoted = request?.label == "取消" && request?.quoted == true && request?.click == true
+      && (request?.role == nil || request?.role == "AXButton")
+    guard quoted || original.wholeMatch(of: directCancel) != nil else { return .stop }
+    guard !targets.isEmpty else { return nil }
+    let named = targets.filter { $0.token == "取消" }
+    guard named.count == 1, named[0].name == "取消", named[0].role == "AXButton" else { return .stop }
+    return .click(named[0].id)
+  }
+
   private static func classify(_ text: String, targets: [Target], interim: Bool) throws -> Action? {
     let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let s = requestToken(original)
@@ -267,6 +358,12 @@ public enum Router {
     // only the quoted payload so a correction *after* it still cancels.
     if !["输入", "键入", "type "].contains(where: { original.lowercased().hasPrefix($0) }) {
       let command = quotedSegments(original).map { requestToken($0.command) } ?? s
+      if command.contains("取消"), query(original)?.click == true,
+        command.hasSuffix("取消") || command.hasSuffix("取消按钮") || command.hasSuffix("取消按钮的")
+        || (try? NamedControl.parse(original))?.label == "取消"
+      {
+        return namedCancel(original, targets: targets)
+      }
       if refusals.found(in: command) || corrections.found(in: command)
         || ["取消", "停下", "暂停", "停止", "不要"].contains(where: {
           command.hasSuffix($0) && query(original)?.label != $0
@@ -303,6 +400,9 @@ public enum Router {
       while literal.first.map({ " ：:，,".contains($0) }) == true { literal.removeFirst() }
       guard safeText(literal) else { throw Problem("请输入 1–500 个字符的单行文本") }
       return .type(literal)
+    }
+    if !targets.isEmpty, let named = try NamedControl.parse(original) {
+      return try named.resolve(in: targets)
     }
     if let q = query(original) {
       let found = matches(q.label, in: targets)
