@@ -56,3 +56,16 @@ Tests/LiveVerification/replay-cloud.sh /path/to/miniwob-plusplus --build-only
 要在自己的计费账号复测，请在本机通过可信凭据工具向该脚本的标准输入传入单个 JSON 对象，字段为 `base` 和 `key`。参数第二项改为 `--allow-38-requests`，每次最多 38 个付费请求。不要把密钥写入参数、仓库或报告。这项特定复测仅接受百炼北京区域专属域名的 HTTPS 兼容接口和 `deepseek-v4.1-flash-1214`。没有联网授权时请只执行构建。
 
 脚本只提取固定版本的网页，使用非持久 WebKit 并禁止其联网。6 次纯文本回答后，对 4 类任务的 8 个相同种子各做一次真实推理，关闭应用层重试。结果按行写入标准输出。模型只收到测试说明和可见候选。候选通过策略后，测试程序直接点击隔离网页，并记录正常产品是否会要求确认。不会操作用户的浏览器。
+
+## 可选的本机应用名称覆盖检查
+
+下面的离线工具会查看常规安装目录下的应用包元数据和正在运行的普通应用。它对每个名称生成「打开」请求，调用正式的只读启动计划，比较目标的包标识和实际路径。另有 14 种纯文字模板，包括指定文档、最小化、批量关闭、提问和否定。没有读取任何用户窗口或文档，禁止执行计划，不会启动应用或访问网络。输出只有计数和本地查找耗时。普通应用不含后台服务、仅菜单栏应用、系统验证界面和 EMV 本身。
+
+```sh
+swift build -c release --target VoiceCore
+swiftc -parse-as-library -O -I .build/release/Modules .build/release/VoiceCore.build/*.swift.o \
+  Sources/EMV/WindowActions.swift Tests/LiveVerification/AppCoverage.swift -o .build/app-coverage
+.build/app-coverage --local-app-metadata
+```
+
+运行中和安装目录两组可重合。重名、多实例或测试期间应用被替换都可能导致无法选择，遇到歧义时请人工检查。该指标只说明在这台机器上用显示名称能否找到目标，不测语音转写或控件可用性。
