@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import VoiceCore
 
@@ -93,6 +94,7 @@ private final class Simulation: WindowDriver {
     let destination = owner.pid ?? 73
     front = destination
     activeOwner = owner
+    try afterSend?(self)
     return destination
   }
 
@@ -139,6 +141,45 @@ private final class Simulation: WindowDriver {
   }
 }
 
+/// Only value-level AX status codes are used here. No native objects, trust
+/// checks, processes or observers are involved in the activation trace.
+private final class ActivationTrace {
+  var events = [String]()
+  var current = true
+  var trusted = true
+  var writable = true
+  var moved = false
+  var status = AXError.success
+  var nativeAccepted = true
+  var onProbe: ((ActivationTrace) throws -> Void)?
+
+  func run(_ policy: WindowActivation) throws -> WindowActivation.Delivery {
+    try policy.request(
+      targetPID: 71, hostPID: 70, current: { self.current },
+      trusted: {
+        self.events.append("trust")
+        return self.trusted
+      },
+      prepareAX: {
+        self.events.append("probe")
+        try self.onProbe?(self)
+        guard self.writable else { return nil }
+        return {
+          self.events.append("ax")
+          return self.status
+        }
+      },
+      markSent: {
+        guard !self.moved else { throw Problem("模拟前台变动") }
+        self.events.append("stamp")
+      },
+      native: {
+        self.events.append("native")
+        return self.nativeAccepted
+      })
+  }
+}
+
 private final class Suite {
   var count = 0
 
@@ -167,13 +208,14 @@ private final class Suite {
       for phrase in [
         "在计算器里点击数字七", "最小化当前窗口", "在文本编辑里跳转到文档末尾", "指向屏幕文字「本机示例」",
         "全选", "回到文首", "向下滚动", "点击 3 号", "输入 EMV",
+        "显示编号", "显示数字", "编号", "show numbers",
       ] {
         check(
           InitialRead.forTyped(
             RequestRouter.classify(phrase), dashboard: dashboard, forcePlanner: false)
             == .window, "pin without a redundant control scan for \(phrase)")
       }
-      for phrase in ["点击增加", "显示编号", "点击等号", "点一下搜索"] {
+      for phrase in ["点击增加", "点击等号", "点一下搜索"] {
         check(
           InitialRead.forTyped(
             RequestRouter.classify(phrase), dashboard: dashboard, forcePlanner: false)
@@ -605,11 +647,13 @@ private final class Suite {
   }
 
   func pendingActivation() async throws {
-    for scenario in ["ok", "unfocused", "title", "wrong-window", "other-app", "sheet"] {
+    for scenario in ["ok", "unfocused", "main-only", "title", "wrong-window", "other-app", "sheet"]
+    {
       let sim = Simulation()
       sim.afterSend = {
         switch scenario {
         case "unfocused": $0.state.focused = nil
+        case "main-only": $0.state.mainOnly = true
         case "title": $0.state.items[0] = Simulation.item(2, "Replaced")
         case "wrong-window": $0.state.focused = 3
         case "other-app": $0.front = 72
@@ -622,6 +666,100 @@ private final class Suite {
       check(result.success == (scenario == "ok"), "AXRaise needs actual focus \(scenario)")
       check(sim.events == [2], "no retry on \(scenario)")
     }
+    let foreground = Simulation()
+    foreground.front = 71
+    foreground.state.mainOnly = true
+    let result = try await foreground.execute(foreground.prepare(.focus, title: "Alpha"))
+    check(
+      !result.success && result.sent != nil && foreground.events == [1],
+      "main window alone cannot authorize an already-focused shortcut or receipt")
+    let stale = Simulation()
+    stale.afterSend = { $0.terminateTarget() }
+    let activated = try await stale.execute(stale.prepare(.activate), sourcePID: 72)
+    check(
+      !activated.success && stale.launches == 1 && stale.front == 71,
+      "a stale foreground PID without the original instance is not a receipt")
+  }
+
+  func activationRouting() async throws {
+    let sim = Simulation()
+    let focus = try sim.prepare(.focus, title: "Beta")
+    let allowed = focus.activation(allowAX: true, sourcePID: 72)
+    let activate = try sim.prepare(.activate)
+    check(activate.activation(allowAX: true, sourcePID: 72).allowAX, "named running activation")
+    let launch = try sim.prepare(.activate, app: "离线工具")
+    let implicit = try sim.prepare(.activate, app: nil)
+    let minimize = try sim.prepare(.minimize, title: "Alpha")
+    for policy in [
+      activate.activation(allowAX: false, sourcePID: 72),
+      launch.activation(allowAX: true, sourcePID: 72),
+      implicit.activation(allowAX: true, sourcePID: 72),
+      minimize.activation(allowAX: true, sourcePID: 72),
+      focus.activation(allowAX: true, sourcePID: nil),
+      focus.activation(allowAX: true, sourcePID: 0),
+      focus.activation(allowAX: true, sourcePID: 70),
+      focus.activation(allowAX: true, sourcePID: 71),
+    ] {
+      let trace = ActivationTrace()
+      check(try trace.run(policy) == .requested, "native request delivered")
+      check(trace.events == ["stamp", "native"], "no AX probe for native route")
+    }
+    let denied = ActivationTrace()
+    denied.trusted = false
+    _ = try denied.run(allowed)
+    check(denied.events == ["trust", "stamp", "native"], "no AX access without trust")
+    let unsupported = ActivationTrace()
+    unsupported.writable = false
+    _ = try unsupported.run(allowed)
+    check(unsupported.events == ["trust", "probe", "stamp", "native"], "read-only falls back once")
+    let rejected = ActivationTrace()
+    rejected.nativeAccepted = false
+    try await rejects("native refusal") {
+      _ = try rejected.run(focus.activation(allowAX: false, sourcePID: 72))
+    }
+    check(rejected.events == ["stamp", "native"], "native refusal cannot escalate")
+    for status in [AXError.success, .cannotComplete, .failure, .apiDisabled, .attributeUnsupported]
+    {
+      let trace = ActivationTrace()
+      trace.status = status
+      switch status {
+      case .success: check(try trace.run(allowed) == .requested, "AX request delivered")
+      case .cannotComplete, .failure:
+        check(try trace.run(allowed) == .uncertain, "ambiguous result requires observation")
+      default:
+        try await rejects("failed AX request") { _ = try trace.run(allowed) }
+      }
+      check(
+        trace.events == ["trust", "probe", "trust", "stamp", "ax"],
+        "no duplicate, no native fallback after AX write \(status)")
+    }
+    for scenario in ["owner", "trust", "source", "probe"] {
+      let trace = ActivationTrace()
+      trace.onProbe = {
+        switch scenario {
+        case "owner": $0.current = false
+        case "trust": $0.trusted = false
+        case "source": $0.moved = true
+        default: throw Problem("模拟属性查询超时")
+        }
+      }
+      try await rejects("lost authorization during probe \(scenario)") {
+        _ = try trace.run(allowed)
+      }
+      check(
+        !trace.events.contains("stamp") && !trace.events.contains("native")
+          && !trace.events.contains("ax"),
+        "no send after \(scenario) change")
+    }
+    let cancelled = try await Task {
+      let trace = ActivationTrace()
+      trace.onProbe = { _ in withUnsafeCurrentTask { $0?.cancel() } }
+      do { _ = try trace.run(allowed) } catch is CancellationError {
+        return trace.events == ["trust", "probe"]
+      }
+      return false
+    }.value
+    check(cancelled, "cancel during probe before dispatch stamp")
   }
 
   func targetAndState() async throws {
@@ -692,6 +830,115 @@ private final class Suite {
     sim.state.modal = false
     let receipt = try await sim.execute(plan(.focus))
     check(receipt.success && sim.front == 71 && sim.events == [1], "raise pinned document")
+  }
+
+  func dashboardPlanReuse() async throws {
+    func prepare(_ sim: Simulation, _ pin: WindowAnchor<Int>) throws -> Simulation.Plan {
+      try Simulation.Plan.prepare(
+        .focus, app: "Chrome", title: nil, frontPID: nil, anchor: pin, using: sim)
+    }
+    for count in [1, 3, 40] {
+      let pin = WindowAnchor(id: count, title: "Plan")
+      let state = WindowSnapshot(
+        items: (1...count).map { Simulation.item($0, "Plan") }, focused: count)
+      // Count complete window-list reads on the former two-lookup path.
+      let reference = Simulation()
+      reference.state = state
+      let originallySelected = try reference.snapshot(Simulation.chrome).actionWindow(
+        title: nil, foreground: false, anchor: pin)
+      let oldPlan = try prepare(reference, pin)
+      let oldResult = try await reference.execute(oldPlan, sourcePID: reference.front)
+      check(oldResult.success && reference.reads == 4, "two initial reads, preflight and receipt")
+
+      let sim = Simulation()
+      sim.state = state
+      let plan = try prepare(sim, pin)
+      let chosen = try plan.controlWindow(app: "Chrome", title: nil, front: sim.front, anchor: pin)
+      check(
+        plan.pid == Simulation.chrome.pid && chosen == originallySelected && chosen == pin.id
+          && plan.controlTitle == pin.title, "same pinned document among \(count) identical titles")
+      check(sim.reads == 1 && sim.events.isEmpty, "only one read for dashboard selection")
+      for invalid in [
+        nil, WindowAnchor(id: 99, title: "Plan"), WindowAnchor(id: count, title: "New"),
+      ] {
+        try await rejects("dropped or changed dashboard pin") {
+          _ = try plan.controlWindow(app: "Chrome", title: nil, front: sim.front, anchor: invalid)
+        }
+      }
+      var preflightReads = 0
+      sim.beforeSend = { preflightReads = $0.reads }
+      let result = try await sim.execute(plan, sourcePID: sim.front)
+      check(
+        result.success && preflightReads == 2 && sim.reads == 3 && sim.events == [pin.id],
+        "saves one enumeration, retains both live checks and sends once")
+    }
+    let plain = Simulation()
+    plain.state.items = [Simulation.item(1, "Alpha")]
+    let standalone = try plain.prepare(.focus)
+    let pin = WindowAnchor(id: 1, title: "Alpha")
+    try await rejects("cannot retrofit an anchor to an ordinary plan") {
+      _ = try standalone.controlWindow(app: "Chrome", title: nil, front: plain.front, anchor: pin)
+    }
+    for mutation: (Simulation) -> Void in [
+      { $0.state.focused = 2 },
+      { $0.state.items[0] = Simulation.item(1, "Changed") },
+      { $0.state.items[0] = Simulation.item(4, "Alpha") },
+      { $0.state.items[0].minimized = true },
+      { $0.state.items[0].restoreOnly = true },
+      { $0.state.modal = true },
+      { $0.front = 71 },
+      { $0.running.removeFirst() },
+    ] {
+      let sim = Simulation()
+      let plan = try prepare(sim, pin)
+      _ = try plan.controlWindow(app: "Chrome", title: nil, front: sim.front, anchor: pin)
+      let source = sim.front
+      mutation(sim)
+      try await rejects("changed dashboard context still needs a clean preflight") {
+        _ = try await sim.execute(plan, sourcePID: source)
+      }
+      check(sim.events.isEmpty && sim.launches == 0, "stale plan cannot mutate the desktop")
+    }
+  }
+
+  func exactFocus() async throws {
+    for (query, title, other) in [
+      ("项目", "项目", "项目归档"), (" Ｐｌａｎ ", "Plan", "My plan"), ("report", "REPORT", "Reports"),
+    ] {
+      let sim = Simulation()
+      sim.state.items = [Simulation.item(1, other), Simulation.item(2, title)]
+      let plan = try sim.prepare(.focus, title: query)
+      let id = try plan.controlWindow(app: "Chrome", title: query, front: sim.front)
+      check(id == 2 && plan.controlTitle == title, "prefer a unique full title for focus")
+      for kind in [WindowOperation.close, .minimize, .restore, .zoom, .fullscreen] {
+        try await rejects("no title precedence for \(kind)") {
+          _ = try sim.prepare(kind, title: query)
+        }
+      }
+      check(sim.events.isEmpty, "title selection cannot send an event")
+      let receipt = try await sim.execute(plan, sourcePID: sim.front)
+      check(receipt.success && sim.events == [2], "verify the same exact title after raising")
+    }
+    for duplicate in ["Plan", "ＰＬＡＮ", "plan ", " Plan"] {
+      let sim = Simulation()
+      sim.state.items = [Simulation.item(1, "Plan copy"), Simulation.item(2, "Plan")]
+      let plan = try sim.prepare(.focus, title: "Plan")
+      sim.state.items.append(Simulation.item(3, duplicate))
+      try await rejects("duplicate full titles remain ambiguous") {
+        _ = try sim.prepare(.focus, title: "Plan")
+      }
+      try await rejects("new duplicate before raising") { _ = try await sim.execute(plan) }
+      check(sim.events.isEmpty, "duplicate must not trigger focus")
+    }
+    let stale = Simulation()
+    stale.state.items = [Simulation.item(1, "Plan copy"), Simulation.item(2, "Plan")]
+    try await rejects("several partial matches remain ambiguous") {
+      _ = try stale.prepare(.focus, title: "Pl")
+    }
+    let plan = try stale.prepare(.focus, title: "Plan")
+    stale.afterSend = { $0.state.items.append(Simulation.item(3, "PLAN")) }
+    let result = try await stale.execute(plan)
+    check(!result.success && stale.events == [2], "late duplicate blocks any follow-up action")
   }
 
   func documentSelection() async throws {
@@ -925,9 +1172,12 @@ private enum WindowActionsTests {
     try await suite.targetAndState()
     try await suite.minimizedDocument()
     try await suite.pendingActivation()
+    try await suite.activationRouting()
     try await suite.readOnlyAndLaunch()
     try await suite.documentSelection()
     try await suite.dashboardSelection()
+    try await suite.dashboardPlanReuse()
+    try await suite.exactFocus()
     try await suite.dispatchRaces()
     try await suite.sourceAuthority()
     try await suite.spokenDocument()

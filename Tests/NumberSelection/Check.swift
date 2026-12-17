@@ -46,6 +46,42 @@ import VoiceCore
     precondition(f.events.isEmpty)
     print("PASS number selection, 15 invalid contexts and numeric titles", tests)
     try checkSuggestion()
+    try unnamed()
+  }
+
+  static func unnamed() throws {
+    let f = Fixture.reset()
+    f.button["AXTitle"] = nil
+    let scene = Desktop.numberedScene(Desktop.scan(f.scene))
+    precondition(scene.isUnnamedNumber(2) && scene.unnamedButtons.count == 1)
+    for words in ["点击2", "点击第二个", "点击二", "点击「2号」", "点击‘二号’", "点击第2号", "点击2，号", "点击2号？"] {
+      let query = NumberSelection(words)!
+      precondition((try? query.resolve(in: scene, elapsed: 1, context: f.scene)) == nil)
+    }
+    for words in ["请点击 2 号。", "指向二号", "点一下２号"] {
+      let query = NumberSelection(words)!
+      let pick = try query.resolve(in: scene, elapsed: 9999, context: f.scene)
+      precondition(pick.numberedSelection == 2 && pick.isUnnamedNumber(2))
+      precondition(pick.refs[2] === f.button && pick.requiredTitle == "B")
+    }
+    let select = NumberSelection("点击2号")!
+    for time: Double in [10_000, -1, .nan] {
+      precondition((try? select.resolve(in: scene, elapsed: time, context: f.scene)) == nil)
+    }
+    precondition(
+      (try? select.resolve(in: scene, elapsed: 1, context: f.scene, suggested: true)) == nil)
+    for change: (inout Scene) -> Void in [
+      { $0.unnamedButtons = [:] }, { $0.refs[2] = f.fieldB }, { $0.blockingSheet = true },
+      { $0.targets[1] = Target(2, "New", "AXButton", $0.targets[1].frame) },
+      { $0.targets[1] = Target(2, "", "AXLink", $0.targets[1].frame) },
+      { $0.targets[1] = Target(2, "", "AXButton", .zero) },
+    ] {
+      var bad = scene
+      change(&bad)
+      precondition((try? select.resolve(in: bad, elapsed: 1, context: f.scene)) == nil)
+    }
+    precondition(f.events.isEmpty)
+    print("PASS explicit unnamed badge selection without dispatch")
   }
 
   static func checkSuggestion() throws {

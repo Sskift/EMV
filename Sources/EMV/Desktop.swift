@@ -25,6 +25,22 @@ struct Scene {
   // message to a service. A non-empty set denotes the *only* missing fields.
   var missingSubroles: Set<AXUIElement> = []
   var numberedSelection: Int? = nil
+  // Only a dedicated, local number overlay can mint an unnamed binding.
+  // Never reinterpret an arbitrary empty label as a safe button.
+  struct UnnamedButton {
+    fileprivate let node: AXUIElement
+    fileprivate let parent: AXUIElement
+    fileprivate let frame: CGRect
+  }
+  var unnamedButtons: [Int: UnnamedButton] = [:]
+  func isUnnamedNumber(_ id: Int) -> Bool { unnamedButtons[id] != nil }
+  func validUnnamedNumber(_ target: Target) -> Bool {
+    guard let binding = unnamedButtons[target.id], let node = refs[target.id],
+      CFEqual(node, binding.node), binding.frame == target.frame,
+      target.name.isEmpty, target.role == "AXButton", !blockingSheet
+    else { return false }
+    return true
+  }
   var blockingSheet = false
   var directChildren: [AXUIElement]? = nil
   var uncheckedChildren: Set<AXUIElement> = []
@@ -54,6 +70,7 @@ struct Scene {
     scope.refs = [:]
     scope.checkedStates = [:]
     scope.numberedSelection = nil
+    scope.unnamedButtons = [:]
     scope.scanComplete = false
     scope.scanIssue = nil
     scope.missingSubroles = []
@@ -298,6 +315,73 @@ enum Desktop {
   static func scan(_ context: Scene, budget: Double = 145) -> Scene {
     collect(context, budget: budget, matching: nil)
   }
+
+  /// Use only on an explicit "show numbers" request. Keep the original
+  /// window and document pinned across the extra read. Never fall back to
+  /// whichever window or tab happened to acquire focus in the meantime.
+  static func numberedScene(_ context: Scene) -> Scene {
+    let empty = context.windowOnly()
+    let title = context.requiredTitle ?? context.scannedTitle
+    guard let original = context.window, context.numberedSelection == nil,
+      context.directChildren != nil || title != nil,
+      context.scannedTitle.map({ $0 == title }) ?? true, numberScope(context)
+    else { return empty }
+    var pinned = empty
+    pinned.requiredTitle = title
+    let scene = collect(pinned, budget: 145, matching: nil, numbered: true)
+    guard let live = scene.window, CFEqual(live, original), scene.scannedTitle == title,
+      numberScope(scene)
+    else { return empty }
+    return scene
+  }
+
+  private static func numberScope(_ scene: Scene) -> Bool {
+    guard !Task.isCancelled, !IsSecureEventInputEnabled(),
+      let front = NSWorkspace.shared.frontmostApplication, !front.isTerminated,
+      front.processIdentifier == scene.pid, (front.bundleIdentifier ?? "") == scene.bundle,
+      (try? scene.checked()) != nil
+    else { return false }
+    return true
+  }
+
+  private static func absent(_ value: AnyObject) -> Bool {
+    value is NSNull
+      || (CFGetTypeID(value) == AXValueGetTypeID()
+        && AXValueGetType(value as! AXValue) == .axError && !failed(value))
+  }
+
+  // Empty means an empty string or an explicitly absent optional field.
+  // Errors, malformed attributes, hidden/disabled buttons, nonstandard
+  // subroles (including window controls) and protected elements are excluded.
+  private static func unnamedParent(
+    _ node: AXUIElement, rect: CGRect, in scene: Scene
+  ) -> AXUIElement? {
+    var pid: pid_t = 0
+    var names: CFArray?
+    let keys = fields + ["AXWindow", "AXTopLevelUIElement", "AXHidden", "AXVisible", "AXParent"]
+    guard let window = scene.window, scene.rect.contains(rect),
+      AXUIElementGetPid(node, &pid) == .success, pid == scene.pid,
+      AXUIElementCopyActionNames(node, &names) == .success,
+      (names as? [String])?.contains("AXPress") == true,
+      let a = attributes(node, keys), !a.contains(where: failed)
+    else { return nil }
+    let chrome = [
+      "AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXToolbarButton",
+    ]
+    guard a[0] as? String == "AXButton", a[7] as? Bool == true,
+      [1, 2, 3, 4, 9].allSatisfy({ absent(a[$0]) || a[$0] as? String == "" }),
+      [10, 11, 14].allSatisfy({ absent(a[$0]) || a[$0] as? Bool == false }),
+      absent(a[15]) || a[15] as? Bool == true, frame(a[5], a[6]) == rect,
+      absent(a[8]) || a[8] is [AXUIElement],
+      let owner = element(a[12]), CFEqual(owner, window),
+      absent(a[13]) || CFEqual(a[13], window),
+      let parent = element(a[16]), !CFEqual(parent, node),
+      let roots = scene.directChildren, roots.contains(node) == CFEqual(parent, window),
+      let buttons = attributes(window, chrome),
+      buttons.allSatisfy({ absent($0) || (element($0) != nil && !CFEqual($0, node)) })
+    else { return nil }
+    return parent
+  }
   /// Diagnostic only. No values, titles, element references, positions or
   /// typed text are included in the result. Use the production traversal.
   static func keypadReadout(_ context: Scene) throws -> [String: Int] {
@@ -332,6 +416,7 @@ enum Desktop {
   // click on a partial tree, do a bounded second pass retaining only matches.
   private static func collect(
     _ context: Scene, budget: Double, matching tokens: Set<String>?,
+    numbered: Bool = false,
     failure: ((String) -> Void)? = nil
   )
     -> Scene
@@ -341,6 +426,7 @@ enum Desktop {
     scene.checkedStates = [:]
     scene.targets = []
     scene.numberedSelection = nil
+    scene.unnamedButtons = [:]
     scene.scannedTitle = nil
     scene.scanComplete = false
     scene.scanIssue = nil
@@ -378,6 +464,7 @@ enum Desktop {
     var gaps = Set<AXUIElement>()
     var subroleOnly = true
     var retries = 0
+    var unnamed = [(AXUIElement, CGRect)]()
     var seen = Set<AXUIElement>()
     while i < queue.count && i < maxNodes && scene.targets.count < maxTargets
       && (i == 0 || Latency.now() - start < budget)
@@ -474,6 +561,11 @@ enum Desktop {
         if scene.scanIssue == nil { scene.scanIssue = .attributes }
         continue
       }
+      if numbered, name.isEmpty, !hasErrors, role == "AXButton", a[7] as? Bool == true,
+        let rect = bounds, unnamed.count < maxTargets
+      {
+        unnamed.append((node, rect))
+      }
       guard !name.isEmpty, !privateName(name), tokens?.contains(Router.token(name)) ?? true else {
         continue
       }
@@ -497,6 +589,24 @@ enum Desktop {
       scene.missingSubroles = gaps
     }
     scene.scanComplete = scene.scanIssue == nil && !scene.blockingSheet && !Task.isCancelled
+    // Append after ordinary controls so their IDs and scan budget stay
+    // unchanged. A number permits neither dispatch nor a coordinate fallback.
+    if numbered && !scene.blockingSheet {
+      for (node, rect) in unnamed {
+        guard scene.targets.count < maxTargets, !Task.isCancelled, Latency.now() - start < 240,
+          AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid
+        else { break }
+        guard let hit = hit(at: CGPoint(x: rect.midX, y: rect.midY)),
+          (try? liveAnchor(node, hit: hit, scene: scene, unnamed: true)) != nil,
+          let parent = unnamedParent(node, rect: rect, in: scene)
+        else { continue }
+        let id = scene.targets.count + 1
+        scene.targets.append(Target(id, "", "AXButton", rect))
+        scene.refs[id] = node
+        scene.unnamedButtons[id] = .init(node: node, parent: parent, frame: rect)
+      }
+    }
     scene.captured = Latency.now()
     scene.cost = scene.captured - start
     return scene
@@ -526,6 +636,7 @@ enum Desktop {
     let aliases = LocalizedButton.verificationTokens(for: target, bundle: scene.bundle)
     let digits = Set((0...9).map(String.init))
     var found = Set<String>()
+    var displays = Set<String>()
     var selected = false
     for key in keys {
       guard !Task.isCancelled, Latency.now() - start < 100 else { return false }
@@ -538,8 +649,13 @@ enum Desktop {
         values[1] as? String != "AXSecureTextField",
         values[4] as? Bool != true, values[5] as? Bool != true
       else { return false }
-      // The expression area is not a key. Its value must never be read.
-      if role == "AXScrollArea", read(key, "AXIdentifier") as? String == "StandardInputView" {
+      // macOS adds a separate display above the input after Equals.
+      // Check identities only. Never request either expression's value.
+      if role == "AXScrollArea" {
+        guard let id = read(key, "AXIdentifier") as? String,
+          id == "StandardInputView" || id == "StandardResultView",
+          displays.insert(id).inserted
+        else { return false }
         continue
       }
       guard role == "AXButton",
@@ -553,7 +669,7 @@ enum Desktop {
         selected = true
       }
     }
-    guard selected, found == digits, !Task.isCancelled,
+    guard selected, found == digits, displays.contains("StandardInputView"), !Task.isCancelled,
       read(parent, "AXChildren") as? [AXUIElement] == keys
     else { return false }
     return true
@@ -660,15 +776,16 @@ enum Desktop {
   // the hit's live ancestry, checking both directions of each edge up to a
   // direct child that verifyWindow will confirm is still in the window.
   private static func liveAnchor(
-    _ node: AXUIElement, hit: AXUIElement, scene: Scene
+    _ node: AXUIElement, hit: AXUIElement, scene: Scene, unnamed: Bool = false
   ) throws -> AXUIElement {
     let stale = Problem("编号控件被遮挡、已替换或无法核实，请重新显示编号。")
     guard let window = scene.window, let roots = scene.directChildren else { throw stale }
     let start = Latency.now()
-    let keys = [
+    var keys = [
       "AXParent", "AXChildren", "AXRole", "AXSubrole", "AXWindow", "AXTopLevelUIElement",
       "AXModal", "AXProtectedContent",
     ]
+    if unnamed { keys += ["AXHidden", "AXVisible"] }
     var current = hit
     var child: AXUIElement?
     var reached = false
@@ -689,6 +806,10 @@ enum Desktop {
         !isCloseButton(role, a[3] as? String), role != "AXSecureTextField",
         a[3] as? String != "AXSecureTextField", a[6] as? Bool != true, a[7] as? Bool != true
       else { throw stale }
+      if unnamed {
+        guard absent(a[8]) || a[8] as? Bool == false, absent(a[9]) || a[9] as? Bool == true
+        else { throw stale }
+      }
       if element(a[4]) != nil || element(a[5]) != nil {
         guard belongs(a[4], a[5], to: window) else { throw stale }
       }
@@ -728,7 +849,8 @@ enum Desktop {
         NSWorkspace.shared.frontmostApplication?.processIdentifier == scene.pid,
         let found = hit(at: target.center), !physical || CFEqual(found, node)
       else { throw Problem("无法核实编号控件的位置，请重新显示编号。") }
-      anchor = try liveAnchor(node, hit: found, scene: scene)
+      anchor = try liveAnchor(
+        node, hit: found, scene: scene, unnamed: scene.isUnnamedNumber(target.id))
     } else if physical {
       guard let found = hit(at: target.center), CFEqual(found, node) else {
         throw Problem("控件被遮挡或不可点击")
@@ -766,6 +888,12 @@ enum Desktop {
         abs(f.width - target.frame.width) < 3, abs(f.height - target.frame.height) < 3
       else { throw Problem("编号控件已变化，请重新显示编号。") }
     }
+    if let binding = scene.unnamedButtons[target.id] {
+      guard !physical, !keypad, !hasErrors,
+        let parent = unnamedParent(node, rect: target.frame, in: scene),
+        CFEqual(parent, binding.parent)
+      else { throw Problem("无名按钮的属性或位置已变化，请重新显示编号。") }
+    }
     if let before = scene.checkedStates[target.id], checkedState(node, role: target.role) != before
     {
       throw Problem("选项状态已发生变化，已停止。")
@@ -774,10 +902,21 @@ enum Desktop {
     if recheckHit && IsSecureEventInputEnabled() {
       throw Problem("安全输入期间不能点击控件。")
     }
+    if scene.isUnnamedNumber(target.id) {
+      let elapsed = Latency.now() - scene.captured
+      guard elapsed >= 0, elapsed < 10_000,
+        let front = NSWorkspace.shared.frontmostApplication, !front.isTerminated,
+        front.processIdentifier == scene.pid, (front.bundleIdentifier ?? "") == scene.bundle
+      else { throw Problem("无名按钮的编号已失效，请重新显示编号。") }
+    }
   }
 
   static func press(_ node: AXUIElement, target: Target, scene: Scene) throws -> Delivery {
     try Task.checkCancellation()
+    if target.name.isEmpty || scene.isUnnamedNumber(target.id) {
+      guard scene.numberedSelection == target.id, scene.validUnnamedNumber(target)
+      else { throw Problem("请先显示编号，并核对无名按钮。") }
+    }
     let selection = try verifySelection(node, target: target, scene: scene)
     AXUIElementSetMessagingTimeout(node, 0.10)
     if editable.contains(target.role) {
@@ -805,6 +944,7 @@ enum Desktop {
       }
       return Delivery("AXPress", at: sent)
     }
+    guard !scene.isUnnamedNumber(target.id) else { throw Problem("无名按钮不可按下，未发送点击。") }
     guard selection != .keypad else { throw Problem("计算器按键不支持安全按下，未点击。") }
     // Only post a physical click after hit-testing the *same* live element.
     let p = target.center

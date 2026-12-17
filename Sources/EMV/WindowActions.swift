@@ -62,12 +62,16 @@ enum WindowActions {
     }
   }
 
-  static func execute(_ plan: Plan, confirmed: Bool, sourcePID: pid_t?) async throws -> Result {
+  static func execute(
+    _ plan: Plan, confirmed: Bool, sourcePID: pid_t?, allowAXActivation: Bool = false
+  ) async throws -> Result {
     guard plan.kind == .list || (sourcePID ?? 0) > 0 else {
       throw Problem("无法确认指令发出时的前台应用，请重新发出指令。")
     }
     return try await offMain {
-      try await plan.execute(confirmed: confirmed, using: MacWindows(), sourcePID: sourcePID)
+      let activation = plan.activation(allowAX: allowAXActivation, sourcePID: sourcePID)
+      return try await plan.execute(
+        confirmed: confirmed, using: MacWindows(activation: activation), sourcePID: sourcePID)
     }
   }
 
@@ -200,7 +204,7 @@ struct ManagedWindow<ID: Hashable> {
 /// A background application is otherwise ambiguous if it has several windows.
 /// Only the last document observed before a request in the dashboard may be
 /// picked implicitly. A change in focus, identity, or title invalidates it.
-struct WindowAnchor<ID: Hashable>: @unchecked Sendable {
+struct WindowAnchor<ID: Hashable>: Equatable, @unchecked Sendable {
   let id: ID
   let title: String
 }
@@ -229,6 +233,10 @@ struct WindowSnapshot<ID: Hashable> {
   var items: [ManagedWindow<ID>]
   var focused: ID?
   var modal = false
+  // A background application may expose only its main document. This is a
+  // selection hint, never evidence of an already focused or just raised window.
+  var mainOnly = false
+  var verifiedFocus: ID? { mainOnly ? nil : focused }
 
   func find(_ id: ID?) -> ManagedWindow<ID>? { items.first { $0.id == id } }
 
@@ -282,8 +290,16 @@ struct WindowSnapshot<ID: Hashable> {
       guard !text.isEmpty, ![.closeAll, .next, .previous].contains(kind) else {
         throw Problem("请明确指定一个窗口或全部窗口。")
       }
-      let matches = items.filter {
-        $0.title.range(of: text, options: [.caseInsensitive, .widthInsensitive]) != nil
+      let options: String.CompareOptions = [.caseInsensitive, .widthInsensitive]
+      var matches = items.filter { $0.title.range(of: text, options: options) != nil }
+      // A complete title may disambiguate a focus request ("Plan" vs
+      // "Plan copy"). Keep all close and state-changing operations strict.
+      if kind == .focus && matches.count > 1 {
+        let exact = matches.filter {
+          $0.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .compare(text, options: options) == .orderedSame
+        }
+        if !exact.isEmpty { matches = exact }
       }
       guard !matches.isEmpty else { throw Problem("没有找到标题符合的窗口。") }
       guard matches.count == 1 else { throw Problem("多个窗口的标题符合，请补充标题。") }
@@ -374,10 +390,17 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
   private let tracksFocus: Bool
   private let requestedApp: String?
   private let requestedTitle: String?
+  private let requestedAnchor: WindowAnchor<ID>?
   private let created = Latency.now()
   private let gate = Gate()
   var appName: String { owner.name }
   var pid: pid_t? { owner.pid }
+  func activation(allowAX: Bool, sourcePID: pid_t?) -> WindowActivation {
+    let eligible =
+      requestedApp != nil && owner.pid != nil
+      && [.activate, .focus, .next, .previous].contains(kind)
+    return WindowActivation(allowAX: allowAX && eligible, sourcePID: sourcePID)
+  }
   var focusedWindow: ID? { before.focused }
   var targetWindow: ID? { kind != .list && targets.count == 1 ? targets.first?.id : nil }
   var count: Int { kind == .activate ? 1 : targets.count }
@@ -386,10 +409,15 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
 
   /// The read used to plan focus can also establish the original document for
   /// a following control request. Retain the stricter action-window checks.
-  func controlWindow(app: String, title: String?, front: pid_t?) throws -> ID {
-    guard kind == .focus, app == requestedApp, title == requestedTitle, let pid,
+  func controlWindow(
+    app: String, title: String?, front: pid_t?, anchor: WindowAnchor<ID>? = nil
+  ) throws -> ID {
+    // The dashboard may reuse its plan's read only for the exact document
+    // it pinned. A later execute() still takes a new preflight snapshot.
+    guard kind == .focus, app == requestedApp, title == requestedTitle,
+      anchor == requestedAnchor, let pid,
       let id = targetWindow,
-      try before.actionWindow(title: title, foreground: pid == front) == id
+      try before.actionWindow(title: title, foreground: pid == front, anchor: anchor) == id
     else { throw Problem("目标窗口已变化，请重新指定应用或窗口。") }
     return id
   }
@@ -472,7 +500,7 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
       kind: kind, summary: summary, owner: owner, before: before, targets: selected,
       needsFront: app == nil || currentWindow,
       tracksFocus: anchor != nil || app == nil || currentWindow,
-      requestedApp: app, requestedTitle: title)
+      requestedApp: app, requestedTitle: title, requestedAnchor: anchor)
   }
 
   func execute<D: WindowDriver>(
@@ -524,7 +552,14 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
         }
         try Task.checkCancellation()
         let pid = try await driver.activate(owner, markSent: markSent)
-        try await verify(within: max(verifyMS, 2_000)) { driver.front == pid }
+        try await verify(within: max(verifyMS, 2_000)) {
+          let front = driver.front
+          if owner.pid != nil {
+            guard owner.pid == pid, driver.isCurrent(owner) else { throw WindowInstanceLost() }
+            if let front { try verifySource(front) }
+          }
+          return front == pid
+        }
         completed = 1
       } else {
         for target in targets {
@@ -552,7 +587,7 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
           // A switch by the user during snapshot() cannot authorize follow-up
           // input via a successful "already focused" result.
           try verifySource(front)
-          if try alreadyDone(item, focused: front == pid && current.focused == item.id) {
+          if try alreadyDone(item, focused: front == pid && current.verifiedFocus == item.id) {
             return .init(message: "窗口已经处于所需状态。", sent: nil, completed: 1, total: 1)
           }
           try Task.checkCancellation()
@@ -565,9 +600,9 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
               accepted += 1
             }
           } catch is WindowRaisePending {
-            // Some apps activate the requested document but do not
-            // implement AXRaise. Only an actual focus readback can settle
-            // this. Never send a second raise or assume activation succeeded.
+            // An activation can time out after delivery, and some apps
+            // do not implement AXRaise. Only a real focus readback can
+            // settle this. Never assume success or repeat a request.
             guard sent != nil, [.focus, .next, .previous].contains(kind) else {
               throw Problem("无法核实切换请求，已停止。")
             }
@@ -598,7 +633,10 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
               {
                 throw Problem("窗口标题已变化，无法核实目标。")
               }
-              return driver.front == pid && after.focused == item.id && observed.minimized != true
+              guard driver.isCurrent(owner) else { throw WindowInstanceLost() }
+              let front = driver.front
+              if let front { try verifySource(front) }
+              return front == pid && after.verifiedFocus == item.id && observed.minimized != true
             case .minimize: return observed.title == item.title && observed.minimized == true
             case .restore:
               guard observed.title == item.title, !observed.restoreOnly else { return false }
@@ -657,7 +695,9 @@ struct WindowPlan<ID: Hashable>: @unchecked Sendable {
   }
 
   private func validateOwner<D: WindowDriver>(using driver: D) throws {
-    if let requestedApp, requiresConfirmation || kind == .activate || kind == .focus {
+    if let requestedApp,
+      requiresConfirmation || [.activate, .focus, .next, .previous].contains(kind)
+    {
       guard try WindowOwner.match(requestedApp, among: driver.running) == owner else {
         throw Problem("目标应用实例已变化，未继续操作。")
       }
@@ -703,8 +743,44 @@ struct WindowReadInProgress: LocalizedError {
 
 struct WindowRaisePending: Error {}
 
+/// Select exactly one request before the first write. Only a known read-only
+/// or unsupported attribute may fall back from an AX probe to AppKit.
+struct WindowActivation {
+  var allowAX = false
+  var sourcePID: pid_t?
+
+  enum Delivery { case requested, uncertain }
+
+  func request(
+    targetPID: pid_t, hostPID: pid_t, current: () -> Bool, trusted: () -> Bool,
+    prepareAX: () throws -> (() -> AXError)?, markSent: () throws -> Void,
+    native: () -> Bool
+  ) throws -> Delivery {
+    try Task.checkCancellation()
+    guard targetPID > 0, targetPID != hostPID, current() else { throw WindowInstanceLost() }
+    if allowAX, let sourcePID, sourcePID > 0, sourcePID != hostPID, sourcePID != targetPID,
+      trusted(), let send = try prepareAX()
+    {
+      try Task.checkCancellation()
+      guard trusted(), current() else { throw Problem("辅助功能权限或目标应用已变化。") }
+      try markSent()
+      switch send() {
+      case .success: return .requested
+      case .cannotComplete, .failure: return .uncertain
+      default: throw Problem("应用未接受前台切换请求，已停止操作。")
+      }
+    }
+    try Task.checkCancellation()
+    guard current() else { throw WindowInstanceLost() }
+    try markSent()
+    guard native() else { throw Problem("应用未能切换到前台。") }
+    return .requested
+  }
+}
+
 private struct MacWindows: WindowDriver {
   typealias ID = AXUIElement
+  var activation = WindowActivation()
   var running: [WindowOwner] { WindowOwner.running() }
   var front: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
@@ -798,7 +874,9 @@ private struct MacWindows: WindowDriver {
   func activate(_ owner: WindowOwner, markSent: () throws -> Void) async throws -> pid_t {
     try Task.checkCancellation()
     if let pid = owner.pid {
-      try bringForward(owner, markSent: markSent)
+      // A timed-out write can still take effect. The caller verifies the
+      // retained instance and foreground PID without attempting a retry.
+      _ = try bringForward(owner, markSent: markSent)
       return pid
     }
     guard let url = owner.url, application(at: url) == owner else {
@@ -818,18 +896,36 @@ private struct MacWindows: WindowDriver {
     return app.processIdentifier
   }
 
-  private func bringForward(_ owner: WindowOwner, markSent: () throws -> Void) throws {
+  private func bringForward(_ owner: WindowOwner, markSent: () throws -> Void) throws
+    -> WindowActivation.Delivery
+  {
     try Task.checkCancellation()
-    guard isCurrent(owner), let app = owner.instance else { throw Problem("目标应用已变化。") }
+    guard let app = owner.instance, let pid = owner.pid, pid > 0, pid != getpid(),
+      app.activationPolicy == .regular, WindowOwner.canTarget(app.bundleIdentifier),
+      isCurrent(owner)
+    else { throw Problem("目标应用已变化。") }
     if app.isHidden {
       try markSent()
       _ = app.unhide()
     }
     try Task.checkCancellation()
-    if !app.isActive {
-      try markSent()
-      guard app.activate(options: []) else { throw Problem("应用未能切换到前台。") }
-    }
+    if app.isActive { return .requested }
+    return try activation.request(
+      targetPID: pid, hostPID: getpid(), current: { isCurrent(owner) },
+      trusted: { AXIsProcessTrusted() },
+      prepareAX: {
+        let root = AXUIElementCreateApplication(pid)
+        let key = kAXFrontmostAttribute as CFString
+        guard belongs(root, to: owner), AXUIElementSetMessagingTimeout(root, 0.12) == .success
+        else { throw Problem("无法核对切换目标，已停止操作。") }
+        var writable: DarwinBoolean = false
+        switch AXUIElementIsAttributeSettable(root, key, &writable) {
+        case .success where writable.boolValue:
+          return { AXUIElementSetAttributeValue(root, key, kCFBooleanTrue) }
+        case .success, .attributeUnsupported, .notImplemented: return nil
+        default: throw Problem("无法核实应用是否可切到前台，已停止操作。")
+        }
+      }, markSent: markSent, native: { app.activate(options: []) })
   }
 
   private func attributes(_ node: ID, _ names: [String]) throws -> [AnyObject] {
@@ -871,7 +967,8 @@ private struct MacWindows: WindowDriver {
     let a = try attributes(
       root, ["AXWindows", "AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement"])
     let main = element(a[2])
-    let focus = element(a[1]) ?? main
+    let actualFocus = element(a[1])
+    let focus = actualFocus ?? main
     let windows: [ID]
     if let listed = a[0] as? [ID] {
       windows = listed
@@ -885,7 +982,8 @@ private struct MacWindows: WindowDriver {
       else { throw Problem("无法完整读取这个应用的窗口列表。") }
       windows = []
     }
-    var snapshot = WindowSnapshot<ID>(items: [], focused: focus)
+    var snapshot = WindowSnapshot<ID>(
+      items: [], focused: focus, mainOnly: actualFocus == nil && main != nil)
     // A save sheet can be attached to a window without being a separate
     // AXWindows entry. AXWindow still names the parent in this case.
     if let active = element(a[3]), belongs(active, to: owner), active != focus {
@@ -960,8 +1058,13 @@ private struct MacWindows: WindowDriver {
     switch kind {
     case .focus, .next, .previous:
       if item.minimized == true { try set("AXMinimized", false) }
-      try bringForward(owner, markSent: markSent)
+      guard try bringForward(owner, markSent: markSent) == .requested else {
+        throw WindowRaisePending()
+      }
       try Task.checkCancellation()
+      guard AXIsProcessTrusted(), isCurrent(owner), belongs(window, to: owner) else {
+        throw Problem("辅助功能权限或目标应用已变化。")
+      }
       try markSent()
       switch AXUIElementPerformAction(window, "AXRaise" as CFString) {
       case .success: break

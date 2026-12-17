@@ -588,18 +588,29 @@ struct Measurements {
     }
   }
   func numbers() {
-    stop(silent: true)
-    refresh()
-    prepare(false)
-    let id = command
-    motionTask = Task {
-      guard let scene = await observation?.value ?? initial, command == id else { return }
-      if scene.targets.isEmpty {
-        fail(Problem("当前没有可编号的控件，请检查辅助功能权限"))
-        return
-      }
-      showNumbers(scene)
+    typed("显示编号", lab: false)
+  }
+  private func numberTargets(in scene: Scene) async throws -> Scene {
+    guard trusted else { throw Problem("请先允许 EMV 使用辅助功能，再显示编号。") }
+    guard scene.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+      throw Problem("请先切到目标窗口，再按 ⌃⌥N 显示编号。")
     }
+    // numberedScene validates the original and the fresh window around
+    // its local scan. Do not read the whole set of children twice more.
+    let job = Task.detached(priority: .userInitiated) { Desktop.numberedScene(scene) }
+    let snapshot = await withTaskCancellationHandler {
+      await job.value
+    } onCancel: {
+      job.cancel()
+    }
+    try Task.checkCancellation()
+    guard !snapshot.targets.isEmpty else {
+      throw Problem("这个窗口没有可安全编号的控件。若能看到文字，可说「指向屏幕文字『详情』」，把详情换成实际文字。")
+    }
+    guard snapshot.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+      throw Problem("当前应用已变化，请在目标窗口重新显示编号。")
+    }
+    return snapshot
   }
   private func showNumbers(_ scene: Scene, suggested: Bool = false) {
     numbered = (scene, suggested)
@@ -609,8 +620,11 @@ struct Measurements {
       message = "未点击。没能排除同名控件。请核对标记位置，正确的话在 10 秒内说「点击 \(first.id) 号」。"
       return
     }
-    message = "请说「点击 2 号」"
-    reply("已标出 \(scene.app) 的 \(scene.targets.count) 个控件。请在 10 秒内说出编号。", .action)
+    let unnamed = scene.targets.contains { scene.isUnnamedNumber($0.id) }
+    message = "请说「点击 \(scene.targets.first?.id ?? 1) 号」"
+    reply(
+      "已标出 \(scene.app) 的 \(scene.targets.count) 个控件。请在 10 秒内说出编号。"
+        + (unnamed ? "没有名称的按钮还需核对位置并确认。" : ""), .action)
   }
   // Refresh a potentially stale AX snapshot while the user is still speaking.
   // A slow rescan never blocks an otherwise fresh result at finalization.
@@ -813,13 +827,19 @@ struct Measurements {
           return
         }
         let selection = lab || forcePlanner ? nil : NumberSelection(text)
+        let showingNumbers = InitialRead.displayingNumbers(text)
+        if showingNumbers {
+          numbered = nil
+          overlay.clearLabels()
+        }
         var ctx: Scene
         let scoped = !lab && (target != nil || startingPID == getpid())
         if scoped {
           ctx = try await resolveTarget(
             target, title: windowTitle, context: context, drive: drive,
             prepared: preparedWindow,
-            needsControls: fast == nil && screenRequest == nil && selection == nil, id: id,
+            needsControls: fast == nil && screenRequest == nil && selection == nil
+              && !showingNumbers, id: id,
             fence: fence,
             ticket: ticket)
         } else if let context {
@@ -830,10 +850,12 @@ struct Measurements {
         try Task.checkCancellation()
         guard command == id else { return }
         var scene = ctx
-        if !scoped && (fast != nil || screenRequest != nil), let pinned, trusted, !lab {
+        if !scoped && (fast != nil || screenRequest != nil || showingNumbers), let pinned, trusted,
+          !lab
+        {
           scene = await pinned.value
         }
-        if fast == nil && screenRequest == nil {
+        if fast == nil && screenRequest == nil && !showingNumbers {
           if let selection {
             scene = try selection.resolve(
               in: numbered?.scene, elapsed: Latency.now() - labelClock, context: ctx,
@@ -863,9 +885,12 @@ struct Measurements {
             screenRequest, scene: scene, drive: drive, id: id, fence: fence, ticket: ticket)
           return
         }
-        if ["显示编号", "显示数字", "编号", "shownumbers"].contains(Router.token(text)) {
-          guard !scene.targets.isEmpty else { throw Problem("没有可编号的可访问控件") }
-          showNumbers(scene)
+        if showingNumbers {
+          pending?.discard()
+          let numberedScene = lab ? scene : try await numberTargets(in: scene)
+          guard command == id, !Task.isCancelled else { return }
+          guard !numberedScene.targets.isEmpty else { throw Problem("没有可编号的可访问控件") }
+          showNumbers(numberedScene)
           return
         }
         overlay.clearLabels()
@@ -911,10 +936,10 @@ struct Measurements {
           } else {
             guard !Desktop.privateName(text) else { throw Problem("可能含私密内容，已阻止发送到推理服务") }
             guard !scene.targets.isEmpty else {
-              throw Problem("没读到\(scene.app) 的可用控件。请检查辅助功能权限和当前窗口，或使用明确的窗口指令。")
+              throw Problem("没读到\(scene.app) 的具名控件。可先说「显示编号」，有可见文字时也可试试「指向屏幕文字『详情』」。")
             }
             guard lab || shareLabels else {
-              throw Problem("未在\(scene.app) 找到唯一目标。可用「显示编号」指定控件，或在设置中允许将控件名称用于规划。")
+              throw Problem("未在\(scene.app) 找到唯一目标。可以说「显示编号」，或说「指向屏幕文字『详情』」，把详情换成实际文字。")
             }
             loadPlannerIfNeeded()
             guard let planner else { throw Problem("本机未匹配指令，请检查目标或配置 DeepSeek") }
@@ -1182,8 +1207,21 @@ struct Measurements {
     ticket: CorrectionFence.Ticket? = nil
   ) async throws {
     try Task.checkCancellation()
-    let label = action.title(scene.targets)
     let target = scene.targets.first(where: { $0.id == action.id })
+    let unnamed = action.id.flatMap { scene.isUnnamedNumber($0) ? $0 : nil }
+    let label: String
+    if let unnamed {
+      guard !lab, !remote, !inferred, scene.numberedSelection == unnamed else {
+        throw Problem("没有名称的按钮只能在显示编号后手动指定。")
+      }
+      if case .click = action {
+        label = "点击无名按钮 \(unnamed) 号"
+      } else {
+        label = "指向无名按钮 \(unnamed) 号"
+      }
+    } else {
+      label = action.title(scene.targets)
+    }
     let mouse = NSEvent.mouseLocation.flipped
     let position: CGPoint
     if let t = target {
@@ -1214,6 +1252,7 @@ struct Measurements {
       && ((quickNavigation && Router.navigation(target)) || isPracticeButton(target, in: scene))
     let needsClick =
       forceReview
+      || (clicking && unnamed != nil)
       || ViewIntent.needsClickReview(
         action, targets: scene.targets,
         inferred: inferred || remote, navigationAllowed: canNavigate)
@@ -1254,7 +1293,8 @@ struct Measurements {
       }
     } else if drive {
       if needsClick {
-        guard await confirm(label) else { throw Problem("已取消点击") }
+        let prompt = label + (unnamed == nil ? "" : "。请在编号有效期内核对指针位置和操作后果。")
+        guard await confirm(prompt) else { throw Problem("已取消点击") }
       }
       if case .type(let literal) = action, remote {
         guard await confirm("输入「" + literal + "」") else { throw Problem("已取消输入") }
@@ -1571,7 +1611,8 @@ extension Control {
     try await validateAuthority(id, fence: fence, ticket: ticket, launchOnly: launchOnly)
     if !confirmed { draw() }
     let result = try await WindowActions.execute(
-      plan, confirmed: confirmed, sourcePID: startingPID)
+      plan, confirmed: confirmed, sourcePID: startingPID,
+      allowAXActivation: drive && canDrive && !launchOnly)
     try Task.checkCancellation()
     guard command == id else { return }
     // An accepted final close followed by verified termination has no live
@@ -1629,7 +1670,18 @@ extension Control {
       if let exact = focus.controlTitle, !exact.isEmpty { target.requiredTitle = exact }
     } else {
       guard title == nil else { throw Problem("请明确指定文档所属应用。") }
-      original = try await WindowActions.actionWindow(pid: pid, anchor: anchor)
+      // Resolving the last document and preparing to raise it can use one
+      // snapshot. execute() still reads the complete window set again.
+      if drive && pid != startingPID {
+        let plan = try await WindowActions.prepare(
+          .focus, app: target.app, title: nil, frontPID: nil, anchor: anchor)
+        guard plan.pid == pid else { throw Problem("默认目标应用已变化，请重新发出指令。") }
+        original = try plan.controlWindow(
+          app: target.app, title: nil, front: startingPID, anchor: anchor)
+        focus = plan
+      } else {
+        original = try await WindowActions.actionWindow(pid: pid, anchor: anchor)
+      }
       if let anchor, !anchor.title.isEmpty { target.requiredTitle = anchor.title }
     }
     try Task.checkCancellation()
@@ -1639,21 +1691,15 @@ extension Control {
       throw Problem("目标窗口已变化，请重新发出指令。")
     }
     if drive && (pid != startingPID || title != nil) {
-      let activation: WindowActions.Plan
-      if let focus {
-        activation = focus
-      } else {
-        activation = try await WindowActions.prepare(
-          .focus, app: target.app, title: title, frontPID: nil, anchor: anchor)
-      }
-      guard activation.pid == pid, let expected = activation.targetWindow,
+      guard let activation = focus, activation.pid == pid, let expected = activation.targetWindow,
         CFEqual(expected, original)
       else { throw Problem("目标窗口不再唯一，请切到相应窗口重试。") }
       try namedTrial?.validate(pid: pid, window: original)
       try await validateAuthority(id, fence: fence, ticket: ticket)
       reply("正在切到\(target.app)，接下来会核对目标窗口。", .intent)
       let result = try await WindowActions.execute(
-        activation, confirmed: false, sourcePID: startingPID)
+        activation, confirmed: false, sourcePID: startingPID,
+        allowAXActivation: drive && canDrive)
       try Task.checkCancellation()
       guard command == id, canDrive else { throw CancellationError() }
       guard result.success else { throw Problem(result.message) }

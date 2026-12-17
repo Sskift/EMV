@@ -7,6 +7,10 @@ import VoiceCore
 enum InitialRead {
   case none, window, controls
 
+  static func displayingNumbers(_ text: String) -> Bool {
+    ["显示编号", "显示数字", "编号", "shownumbers"].contains(Router.token(text))
+  }
+
   static func forTyped(_ intent: RequestIntent, dashboard: Bool, forcePlanner: Bool) -> Self {
     switch intent {
     case .answer, .applications, .help, .clarify, .stop:
@@ -16,6 +20,8 @@ enum InitialRead {
     case .desktop(let text, let app, _):
       if dashboard || app != nil { return .window }
       if !forcePlanner {
+        // The explicit local-only pass will include eligible unnamed keys.
+        if displayingNumbers(text) { return .window }
         if (try? Router.route(text)) != nil || (try? RequestRouter.screenText(text)) != nil {
           return .window
         }

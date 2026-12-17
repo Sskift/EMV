@@ -677,6 +677,154 @@ private final class Checks {
     }
   }
 
+  func unnamedNumbers() throws {
+    func fixture() -> Fixture {
+      let f = Fixture.reset()
+      f.button["AXTitle"] = "" as NSString
+      f.button["AXHidden"] = kCFBooleanFalse
+      f.button["AXVisible"] = kCFBooleanTrue
+      return f
+    }
+    func displayed(_ f: Fixture) -> Scene {
+      var view = Desktop.numberedScene(Desktop.scan(f.scene))
+      check(view.targets.map(\.name) == ["Editor B", ""], "named targets retain priority")
+      check(view.isUnnamedNumber(2) && view.refs[2] === f.button, "bound original empty button")
+      view.numberedSelection = 2
+      return view
+    }
+    let plain = fixture()
+    let ordinary = Desktop.scan(plain.scene)
+    check(
+      ordinary.targets.map(\.name) == ["Editor B"] && ordinary.unnamedButtons.isEmpty
+        && plain.hitPoints.isEmpty, "automatic discovery never includes unnamed buttons")
+    let valid = displayed(plain)
+    check(valid.windowOnly().unnamedButtons.isEmpty, "window pins cannot inherit badge authority")
+    let rescanned = Desktop.scan(valid)
+    check(
+      rescanned.targets == ordinary.targets && rescanned.unnamedButtons.isEmpty
+        && rescanned.numberedSelection == nil, "subsequent ordinary scans discard badges")
+    let sent = try Desktop.execute(.click(2), valid, point: .zero)
+    check(
+      sent.route == "AXPress" && plain.events == ["AXPress:Next"] && plain.hitPoints.count == 2,
+      "one native press after two hit tests")
+    let sole = fixture()
+    sole.button["AXTitle"] = nil
+    sole.b["AXChildren"] = [sole.button] as NSArray
+    sole.root["AXFocusedUIElement"] = sole.b
+    let initial = Desktop.scan(sole.scene)
+    check(initial.targets.isEmpty, "no named controls")
+    let overlay = Desktop.numberedScene(initial)
+    check(overlay.isUnnamedNumber(1) && overlay.targets.count == 1, "sole unnamed button")
+    try blocked("display does not by itself authorize a click") {
+      try Desktop.execute(.click(1), overlay, point: .zero)
+    }
+    let invalid: [(Fixture) -> Void] = [
+      { $0.button.actions = [] }, { $0.button.actions = ["AXShowMenu"] },
+      { $0.button["AXEnabled"] = kCFBooleanFalse }, { $0.button["AXEnabled"] = nil },
+      { $0.button["AXHidden"] = kCFBooleanTrue }, { $0.button["AXVisible"] = kCFBooleanFalse },
+      { $0.button["AXHidden"] = $0.errorField }, { $0.button["AXVisible"] = "yes" as NSString },
+      { $0.button["AXProtectedContent"] = kCFBooleanTrue },
+      { $0.button["AXModal"] = kCFBooleanTrue }, { $0.button["AXTitle"] = " " as NSString },
+      { $0.button["AXSubrole"] = "AXCloseButton" as NSString },
+      { $0.button["AXSubrole"] = "AXMinimizeButton" as NSString },
+      { $0.button["AXSubrole"] = "AXZoomButton" as NSString },
+      { $0.b["AXCloseButton"] = $0.button }, { $0.b["AXMinimizeButton"] = $0.button },
+      { $0.b["AXZoomButton"] = $0.button }, { $0.b["AXFullScreenButton"] = $0.button },
+      { $0.b["AXCloseButton"] = $0.errorField },
+      { $0.button["AXRole"] = "AXSecureTextField" as NSString },
+      { $0.button["AXRole"] = "AXLink" as NSString },
+      { $0.button["AXDescription"] = NSNumber(value: 1) },
+      { $0.button["AXPlaceholderValue"] = $0.errorField },
+      { $0.button["AXHelp"] = "删除" as NSString },
+      { $0.button["AXTitle"] = "Next" as NSString },
+      { $0.button["AXWindow"] = $0.a }, { $0.button["AXTopLevelUIElement"] = $0.sheet },
+      { $0.button["AXTopLevelUIElement"] = "bad" as NSString },
+      { $0.button["AXChildren"] = "bad" as NSString }, { $0.button["AXParent"] = $0.a },
+      { $0.button["AXChildren"] = $0.errorField }, { $0.button.pid = Fixture.pid - 1 },
+      { $0.b["AXTitle"] = "Doc C" as NSString }, { $0.root["AXFocusedWindow"] = $0.a },
+      { $0.b["AXSheets"] = [$0.sheet] as NSArray }, { $0.hit = nil }, { $0.hit = $0.fieldB },
+      { $0.trusted = false }, { $0.secure = true }, { $0.front = false }, { $0.ended = true },
+      { $0.frontBundle = "new" }, { $0.button.batchFailure = true },
+    ]
+    for (i, mutate) in invalid.enumerated() {
+      let before = fixture()
+      let context = Desktop.scan(before.scene)
+      mutate(before)
+      let numbers = Desktop.numberedScene(context)
+      check(
+        numbers.unnamedButtons.isEmpty && numbers.targets.allSatisfy { !$0.name.isEmpty }
+          && before.events.isEmpty, "ineligible at discovery \(i)")
+      let f = fixture()
+      let old = displayed(f)
+      mutate(f)
+      try blocked("unsafe after approval \(i)") {
+        try Desktop.execute(.click(2), old, point: .zero)
+      }
+    }
+    for i in 0..<10 {
+      let f = fixture()
+      var scene = displayed(f)
+      switch i {
+      case 0: scene.numberedSelection = 1
+      case 1: scene.unnamedButtons = [:]
+      case 2: scene.captured -= 10_000
+      case 3: scene.captured = .nan
+      case 4: f.button["AXParent"] = f.a
+      case 5: f.button["AXPosition"] = NSValue(point: CGPoint(x: 11, y: 20))
+      case 6: f.inspectHit = { f.button.actions = [] }
+      case 7: f.inspectActions = { f.button["AXTitle"] = "Now named" as NSString }
+      case 8: f.b["AXChildren"] = [f.fieldB] as NSArray
+      default:
+        let replacement = AXUIElement("", role: "AXButton")
+        replacement["AXWindow"] = f.b
+        f.b["AXChildren"] = [replacement, f.fieldB] as NSArray
+        scene.refs[2] = replacement
+        f.hit = replacement
+      }
+      try blocked("identity, expiry or action changed \(i)") {
+        try Desktop.execute(.click(2), scene, point: .zero)
+      }
+    }
+    let failed = fixture()
+    let attempt = displayed(failed)
+    failed.pressResult = .cannotComplete
+    try blocked("no blind click after uncertain native press", ["AXPress:Next"]) {
+      try Desktop.execute(.click(2), attempt, point: .zero)
+    }
+    for i in 0...3 {
+      let f = fixture()
+      let icon = AXUIElement("", role: "AXImage")
+      icon.actions = []
+      let parent = AXUIElement("", role: "AXGroup")
+      f.button["AXChildren"] = [icon] as NSArray
+      parent["AXChildren"] = [f.button] as NSArray
+      f.b["AXChildren"] = [parent, f.fieldB] as NSArray
+      f.hit = icon
+      let view = displayed(f)
+      switch i {
+      case 0:
+        _ = try Desktop.execute(.click(2), view, point: .zero)
+        check(f.events == ["AXPress:Next"], "noninteractive icon inside an attached button")
+        continue
+      case 1: parent["AXHidden"] = kCFBooleanTrue
+      case 2: icon["AXVisible"] = kCFBooleanFalse
+      default: icon.actions = ["AXPress"]
+      }
+      try blocked("changed visibility or actionable child \(i)") {
+        try Desktop.execute(.click(2), view, point: .zero)
+      }
+    }
+    let unpinned = fixture()
+    for change: (inout Scene) -> Void in [
+      { $0.window = nil }, { $0.window = unpinned.a }, { $0.requiredTitle = nil },
+      { $0.scannedTitle = "other" }, { $0.blockingSheet = true }, { $0.numberedSelection = 2 },
+    ] {
+      var prior = unpinned.scene
+      change(&prior)
+      check(Desktop.numberedScene(prior).targets.isEmpty, "do not widen an untrusted scope")
+    }
+  }
+
   func partialKeypad() throws {
     let bundle = "com.apple.calculator"
     let location = URL(fileURLWithPath: "/System/Applications/Calculator.app")
@@ -737,6 +885,39 @@ private final class Checks {
         f.events == ["AXPress:8", "AXPress:Add", "AXPress:6", "AXPress:Equals"],
         "four actual mock events")
       check(f.hitPoints.count == 4, "every partial keypad step is hit tested")
+    }
+    // After Equals, Calculator displays the last expression alongside the
+    // input. Simulate both layouts without reading any expression contents.
+    for index in 0..<9 {
+      let (f, pad, keys, _, _) = sample()
+      let children = pad["AXChildren"] as! [AXUIElement]
+      let previous = AXUIElement("Last Expression", role: "AXScrollArea")
+      previous["AXIdentifier"] = "StandardResultView" as NSString
+      var layout = [previous] + children
+      switch index {
+      case 1: layout = children + [previous]
+      case 2: previous["AXIdentifier"] = "OtherView" as NSString
+      case 3: previous["AXIdentifier"] = "StandardInputView" as NSString
+      case 4: layout = [previous] + keys
+      case 5: previous["AXRole"] = "AXGroup" as NSString
+      case 6: previous["AXProtectedContent"] = kCFBooleanTrue
+      case 7: previous["AXModal"] = kCFBooleanTrue
+      case 8:
+        let duplicate = AXUIElement("", role: "AXScrollArea")
+        duplicate["AXIdentifier"] = "StandardResultView" as NSString
+        layout.append(duplicate)
+      default: break
+      }
+      pad["AXChildren"] = layout as NSArray
+      f.hit = keys[8]
+      let initial = scan()
+      if index < 2 {
+        let sent = try select(initial, "8")
+        check(sent.route == "AXPress" && f.events == ["AXPress:8"], "next expression starts")
+        check(f.hitPoints.count == 1, "next expression still requires a live hit test")
+      } else {
+        try blocked("invalid calculator display \(index)") { try select(initial, "8") }
+      }
     }
     for index in 0..<22 {
       let (f, pad, keys, side, _) = sample()
@@ -927,6 +1108,7 @@ private enum GuardTests {
     try cases.windowAuthority()
     try cases.truncation()
     try cases.numberedHitTesting()
+    try cases.unnamedNumbers()
     try cases.calculatorMetadata()
     try cases.partialKeypad()
     try await cases.cancellation()

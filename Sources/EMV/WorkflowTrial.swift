@@ -380,7 +380,8 @@ extension EditorDocument {
       guard TestUtility.calculator.accepts(start), start.owner.instance == utility,
         NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
       else { throw Problem("请在独立时段保持测试窗口处于前台。") }
-      let activated = try await WindowActions.execute(start, confirmed: false, sourcePID: pid)
+      let activated = try await WindowActions.execute(
+        start, confirmed: false, sourcePID: pid, allowAXActivation: control.canDrive)
       guard activated.success, NSWorkspace.shared.frontmostApplication == utility else {
         throw Problem("无法核实计算器已在前台。")
       }

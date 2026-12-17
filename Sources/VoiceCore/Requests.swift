@@ -140,7 +140,7 @@ public enum RequestRouter {
       guard s.hasPrefix(word) else { continue }
       var label = trim(String(s.dropFirst(word.count)))
       _ = strip(&label, ["：", ":"])
-      for (a, b) in [("「", "」"), ("“", "”"), ("\"", "\""), ("《", "》")] {
+      for (a, b) in [("「", "」"), ("『", "』"), ("“", "”"), ("\"", "\""), ("《", "》")] {
         if label.hasPrefix(a), label.hasSuffix(b), label.count >= 2 {
           label = trim(String(label.dropFirst().dropLast()))
           break
@@ -148,7 +148,7 @@ public enum RequestRouter {
       }
       guard !label.isEmpty, label.count <= 80, !ScreenText.isPrivate(label),
         !combined.found(in: label), !danger.found(in: label),
-        !label.contains(where: { "「」“”\\\"《》".contains($0) || $0.isNewline })
+        !label.contains(where: { "「」『』“”\\\"《》".contains($0) || $0.isNewline })
       else { throw Problem("请说出一个简短、非私密的屏幕文字目标。") }
       return (press, label)
     }
@@ -166,6 +166,7 @@ public enum RequestRouter {
     let s = trim(bare)
     let lower = s.lowercased()
     let t = Router.token(s)
+    if t == "编号" { return .desktop("编号") }
     if ["点击关闭窗口按钮", "点击窗口关闭按钮", "点击窗口的关闭按钮", "点击关闭窗口的按钮"].contains(t) {
       return .window(.close, app: nil)
     }
